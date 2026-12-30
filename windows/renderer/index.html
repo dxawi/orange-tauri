@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>一个橙子</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <!-- 大厂 PC 外框（参照腾讯视频/优酷/爱奇艺网页端公开布局，不复制素材）：
+       顶部通栏白底导航：左品牌+频道导航，中站点选择，右搜索胶囊；
+       内容区居中限宽、浅灰底、白卡片。 -->
+  <header id="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><img src="../assets/icon.png" alt=""><span>一个橙子</span></div>
+      <nav>
+        <button data-view="home" class="nav active">首页</button>
+        <button data-view="favorites" class="nav">收藏</button>
+        <button data-view="history" class="nav">历史</button>
+        <button data-view="settings" class="nav">设置</button>
+      </nav>
+      <div class="sitebox" id="siteBox">
+        <button id="siteSelectBtn" type="button" title="站点" aria-haspopup="listbox">
+          <span id="siteSelectLabel">TMDB推荐</span>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div id="sitePanel" class="site-panel hidden" role="listbox"></div>
+        <select id="siteSelect" class="hidden" title="站点"></select>
+      </div>
+      <div class="searchbox" id="searchBox">
+        <input id="searchInput" placeholder="搜索影片（多站）" autocomplete="off">
+        <button id="searchBtn">搜索</button>
+        <!-- 搜索面板：空输入聚焦时弹出，最近搜索 + TMDB 热门推荐热词 -->
+        <div id="searchPanel" class="search-panel hidden"></div>
+      </div>
+      <span id="status"></span>
+      <div class="window-controls">
+        <button id="winMin" type="button" aria-label="最小化" title="最小化"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+        <button id="winMax" type="button" aria-label="最大化" title="最大化"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>
+        <button id="winClose" class="win-close" type="button" aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main>
+
+    <section id="view-home" class="view">
+      <div id="categories"></div>
+      <!-- 首页横幅主推：取当前站/分类前几部轮播，海报墙不再重复这几部 -->
+      <div id="hero" class="hero hidden">
+        <img id="heroImg" alt="">
+        <div class="hero-shade"></div>
+        <img id="heroPoster" class="hero-poster" alt="">
+        <div class="hero-info">
+          <span id="heroBadge" class="hero-badge">主推</span>
+          <h2 id="heroName"></h2>
+          <p id="heroMeta"></p>
+          <button id="heroPlay" class="hero-play">▶ 立即观看</button>
+        </div>
+        <button id="heroPrev" class="hero-arrow hero-prev" aria-label="上一部">‹</button>
+        <button id="heroNext" class="hero-arrow hero-next" aria-label="下一部">›</button>
+        <div id="heroDots" class="hero-dots"></div>
+      </div>
+      <div id="homeSectionHead" class="section-head hidden">
+        <h2 id="homeSectionTitle">正在热播</h2>
+        <span id="homeSectionCount"></span>
+      </div>
+      <div id="grid" class="grid"></div>
+      <button id="loadMore" class="more hidden">加载更多</button>
+      <div id="homeEmpty" class="empty hidden"></div>
+    </section>
+
+    <section id="view-detail" class="view hidden">
+      <!-- 详情大图背景：当前影片海报模糊放大铺在顶部，渐隐到页面底色 -->
+      <div id="detailBackdrop" class="detail-backdrop hidden"><img id="detailBackdropImg" alt=""></div>
+      <button id="detailBack" class="back">← 返回</button>
+      <div class="detail-layout">
+        <div id="playerSlot">
+        <div class="player-wrap" id="playerWrap">
+          <!-- 原生 controls 已删（原生全屏钮摘不掉、点了 video 单独全屏
+               黑屏没顶部条，Gong 决定彻底删）：底部自绘控制条替代 -->
+          <video id="player" playsinline preload="auto"></video>
+          <div id="bottomBar" class="bottom-bar">
+            <button id="bbPlay" type="button" aria-label="播放/暂停" title="播放/暂停"></button>
+            <span id="bbTime" class="bb-time">00:00 / 00:00</span>
+            <input id="bbSeek" class="bb-seek" type="range" min="0" max="1000" value="0" aria-label="进度">
+            <button id="bbMute" type="button" aria-label="静音" title="静音"></button>
+            <input id="bbVolume" class="bb-volume" type="range" min="0" max="100" value="100" aria-label="音量">
+            <button id="bbFullscreen" type="button" aria-label="全屏" title="全屏"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+          </div>
+          <div id="playerHint" class="player-hint">点右侧选集开始播放</div>
+          <div id="speedBar" class="speed-bar" title="播放倍速">
+            <span id="videoResolution" class="video-resolution hidden" title="视频分辨率"></span>
+            <span>倍速</span>
+            <button data-rate="0.75">0.75x</button>
+            <button data-rate="1">1x</button>
+            <button data-rate="1.25">1.25x</button>
+            <button data-rate="1.5">1.5x</button>
+            <button data-rate="2">2x</button>
+            <button id="skipIntroBtn" type="button" title="点一下按当前进度设片头跳过（本剧），右键取消">片头·0:00</button>
+            <button id="skipOutroBtn" type="button" title="点一下按距结尾剩余设片尾跳过（本剧），右键取消">片尾·0:00</button>
+            <button id="prevEpBtn" type="button" title="上一集" aria-label="上一集" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9.5 12z" fill="currentColor"/></svg></button>
+            <button id="nextEpBtn" type="button" title="下一集" aria-label="下一集" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z" fill="currentColor"/></svg></button>
+            <button id="fsEpisodesBtn" type="button">选集</button>
+            <button id="fullscreenBtn" type="button">全屏</button>
+          </div>
+          <!-- 全屏选集面板：全屏的是整个播放器容器，面板在容器内右侧，
+               全屏时点「选集」滑出线路/区间/选集，选完自动收起 -->
+          <div id="fsPanel" class="fs-panel hidden">
+            <div class="fs-panel-head">
+              <span>选集</span>
+              <button id="fsPanelClose" type="button" aria-label="关闭选集">✕</button>
+            </div>
+            <div class="detail-source fs-source"></div>
+            <div id="fsSources" class="fs-sources"></div>
+            <div id="fsEpRanges" class="fs-ranges"></div>
+            <div id="fsEpisodes" class="episodes fs-episodes"></div>
+          </div>
+        </div>
+        </div>
+        <!-- 简介放播放器下面；右侧整栏只当剧集/线路面板 -->
+        <div class="detail-info">
+          <div class="detail-info-head">
+            <h2 id="detailName"></h2>
+            <button id="favBtn" class="fav">☆ 收藏</button>
+          </div>
+          <div id="detailMeta" class="meta"></div>
+          <p id="detailContent" class="content"></p>
+        </div>
+        <div class="detail-side">
+          <div class="detail-lower">
+            <div class="detail-source"></div>
+            <div class="sources-row">
+              <span class="episodes-title">线路</span>
+              <div id="sources"></div>
+            </div>
+            <div class="episodes-head">
+              <span class="episodes-title">选集</span>
+              <div id="epRanges"></div>
+            </div>
+            <div id="episodes" class="episodes"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+
+    <section id="view-search" class="view hidden">
+      <button class="back" data-back>← 返回</button>
+      <h2 id="searchTitle"></h2>
+      <div id="searchProgress" class="search-progress"></div>
+      <div id="searchResults"></div>
+    </section>
+
+    <section id="view-favorites" class="view hidden">
+      <h2>收藏</h2>
+      <div id="favGrid" class="grid"></div>
+      <div id="favEmpty" class="empty hidden">还没有收藏</div>
+    </section>
+
+    <section id="view-history" class="view hidden">
+      <div class="saved-head">
+        <h2>观看记录</h2>
+        <div class="saved-actions">
+          <button id="selectHistoryBtn" class="clear-saved hidden" type="button">选择</button>
+          <button id="clearHistoryBtn" class="clear-saved hidden" type="button">一键清除</button>
+        </div>
+      </div>
+      <div id="historySelectBar" class="history-select-bar hidden">
+        <button id="historySelectAllBtn" class="preset" type="button">全选</button>
+        <button id="historyDeleteSelectedBtn" class="preset danger" type="button" disabled>删除选中（0）</button>
+        <button id="historySelectCancelBtn" class="preset" type="button">取消</button>
+      </div>
+      <div id="historyGrid" class="grid"></div>
+      <div id="historyEmpty" class="empty hidden">还没有观看记录</div>
+    </section>
+
+    <section id="view-settings" class="view hidden">
+      <h2>设置</h2>
+      <!-- 设置行对齐手机版：白底圆角行、左标签右内容等高；
+           配置框末尾内嵌记录小图标，点开才展开历史配置 -->
+      <div class="settings-list">
+        <div class="setting-row">
+          <span class="setting-label">点播<small>配置地址</small></span>
+          <div class="config-box">
+            <input id="configInput" placeholder="填配置地址（和手机版通用）" aria-label="配置地址">
+            <button id="configHistoryBtn" class="config-history-btn" type="button"
+              title="配置记录" aria-label="配置记录" aria-expanded="false">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12a9 9 0 1 0 2.6-6.3"/><path d="M3 4v5h5"/><path d="M12 7v5l3.5 2"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div id="configHistoryPanel" class="config-history-panel hidden">
+          <div id="configHistory" class="config-history"></div>
+        </div>
+        <div class="setting-row setting-actions">
+          <span class="setting-label">配置<small>与手机版通用</small></span>
+          <div class="setting-value">
+            <button id="configSave" class="primary">保存并加载</button>
+          </div>
+        </div>
+        <p id="configInfo" class="meta settings-meta"></p>
+        <div class="setting-row setting-actions">
+          <span class="setting-label">更新<small>检查与下载新版</small></span>
+          <div class="setting-value">
+            <button id="checkUpdate" class="preset">检查更新</button>
+            <button id="downloadSetup" class="preset">下载安装包</button>
+            <button id="downloadUpdate" class="preset">下载免安装版</button>
+          </div>
+        </div>
+        <p id="updateInfo" class="meta settings-meta"></p>
+      </div>
+      <div class="about">
+        <p>一个橙子 Windows 版：点播、搜索、收藏、观看记录，配置与手机版通用。</p>
+        <p>支持采集站（CMS）、远程接口（T4）、JS 爬虫源、Python 爬虫源与网盘线路。</p>
+        <p>不支持磁力：影视靠模块里的迅雷闭源引擎，迅雷无公开授权、打包会侵权；开源 BT 靠做种、做种少下不动，所以磁力站源已屏蔽。</p>
+        <p>jar 爬虫普通版电脑版支持（内置 Java 运行时）；加固 jar（加密载荷靠安卓解密库）电脑解不开，这类站已屏蔽并会在配置信息里说明。</p>
+      </div>
+    </section>
+  </main>
+</div>
+<!-- 小窗续播：主播放器直接缩成桌面小窗（同一 video 继续播），无底部标题——
+     左上角返回播放页，右上角最小化（只最小化小窗自己）/关闭，上下同显同藏，
+     拖顶部透明条移动小窗 -->
+<div id="miniPlayer" class="mini-player hidden">
+  <div id="miniPlayerSlot"></div>
+  <div id="miniDrag" class="mini-drag" title="拖动小窗"></div>
+  <div class="mini-actions mini-actions-left">
+    <button id="miniReturn" class="mini-btn" type="button" aria-label="回播放页" title="回播放页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+  </div>
+  <div class="mini-center">
+    <button id="miniPrev" class="mini-center-btn" type="button" aria-label="上一集" title="上一集"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h2v14H6zM20 5v14L9 12z" fill="currentColor" stroke="none"/></svg></button>
+    <button id="miniPlayPause" class="mini-center-btn mini-center-main" type="button" aria-label="播放/暂停" title="播放/暂停"></button>
+    <button id="miniNext" class="mini-center-btn" type="button" aria-label="下一集" title="下一集"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 5h2v14h-2zM4 5v14l11-7z" fill="currentColor" stroke="none"/></svg></button>
+  </div>
+  <div class="mini-bottom">
+    <span id="miniTime" class="mini-time">00:00 / 00:00</span>
+    <div id="miniProgress" class="mini-progress"><div id="miniProgressFill" class="mini-progress-fill"></div></div>
+    <button id="miniFullscreen" class="mini-btn" type="button" aria-label="全屏" title="全屏"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  </div>
+  <div class="mini-actions mini-actions-right">
+    <button id="miniMinimize" class="mini-btn" type="button" aria-label="最小化小窗" title="最小化小窗"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+    <button id="miniClose" class="mini-btn" type="button" aria-label="关闭小窗" title="关闭小窗"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+  <!-- 桌面小窗四边四角缩放光标区（自由拉宽高不锁比例） -->
+  <div class="mini-edge mini-edge-top"></div>
+  <div class="mini-edge mini-edge-bottom"></div>
+  <div class="mini-edge mini-edge-left"></div>
+  <div class="mini-edge mini-edge-right"></div>
+  <div class="mini-edge mini-edge-top-left"></div>
+  <div class="mini-edge mini-edge-top-right"></div>
+  <div class="mini-edge mini-edge-bottom-left"></div>
+  <div class="mini-edge mini-edge-bottom-right"></div>
+</div>
+<div id="toast" class="hidden"></div>
+<script src="episode-ranges.js"></script>
+<script src="resolution.js"></script>
+<script src="search-history.js"></script>
+<script src="auto-next.js"></script>
+<script src="skip-intro-outro.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+frontend/app/
+frontend/assets/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/icons/icon.png
+sidecar-bundle/
+sidecar/.orange-data/

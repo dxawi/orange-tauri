@@ -1,0 +1,86 @@
+{
+  "author": "Muse",
+  "build": {
+    "appId": "com.jianyingshi.orange.windows",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**",
+      "renderer/**",
+      "assets/**",
+      "package.json"
+    ],
+    "portable": {
+      "artifactName": "orange-windows-x64.exe"
+    },
+    "productName": "一个橙子",
+    "win": {
+      "icon": "assets/icon.png",
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "extraResources": [
+      {
+        "from": "python-runtime",
+        "to": "python"
+      },
+      {
+        "from": "python",
+        "to": "python-host"
+      },
+      {
+        "from": "java-runtime",
+        "to": "java-runtime"
+      },
+      {
+        "from": "java-host",
+        "to": "java-host"
+      },
+      {
+        "from": "ffmpeg-runtime",
+        "to": "ffmpeg"
+      }
+    ],
+    "nsis": {
+      "artifactName": "orange-windows-x64-setup.exe",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "一个橙子",
+      "uninstallDisplayName": "一个橙子",
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "dependencies": {
+    "acorn": "^8.19.2",
+    "cheerio": "^1.0.0"
+  },
+  "description": "一个橙子 Windows 版：极简影视，填配置看点播",
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "license": "MIT",
+  "main": "main.js",
+  "name": "orange-windows",
+  "scripts": {
+    "dist:win": "electron-builder --win portable nsis --x64",
+    "start": "electron .",
+    "test": "node --test test/core.test.js test/proxy.test.js test/search.test.js test/episodes.test.js test/jar.test.js test/renderer.test.js test/tmdb.test.js test/search-history.test.js test/suggest.test.js test/resolution.test.js test/disk-cache.test.js test/python-mirror.test.js test/transcode.test.js test/mini-drag.test.js test/auto-next.test.js test/update-download.test.js test/skip-intro-outro.test.js"
+  },
+  "version": "0.1.0"
+}

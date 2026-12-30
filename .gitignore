@@ -1,0 +1,16 @@
+__pycache__/
+node_modules/
+windows/python-runtime/
+windows/java-runtime/
+windows/java-host/
+windows/ffmpeg-runtime/
+windows/java/deps/*.jar
+windows/assets/icon.png
+tauri-spike/frontend/app/
+tauri-spike/frontend/assets/
+tauri-spike/sidecar-bundle/
+tauri-spike/src-tauri/target/
+tauri-spike/src-tauri/gen/
+tauri-spike/src-tauri/icons/icon.png
+tauri-spike/src-tauri/icons/icon.ico
+dist/
