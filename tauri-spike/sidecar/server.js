@@ -15,6 +15,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
+const { spawn } = require('child_process');
 
 // 打包布局：bundle/server.js + bundle/src/*.js；本地开发：sidecar/server.js
 // 直接引用 ../../windows/src。prepare-sidecar.mjs 负责组 bundle。
@@ -36,6 +38,7 @@ const { runSearch, sortGroupsCurrentFirst } = loadSrc('search.js');
 const { TMDB_CATEGORIES, tmdbCategory, normalizeTmdbItems } = loadSrc('tmdb.js');
 const { fetchSuggestWords } = loadSrc('suggest.js');
 const { Transcoder } = loadSrc('transcode.js');
+const { downloadUpdate: downloadUpdateFile, PROXY_PREFIXES } = loadSrc('update-download.js');
 
 const BENIGN = /write EOF|write EPIPE|read ECONNRESET|socket hang up/i;
 process.on('uncaughtException', (e) => {
@@ -466,6 +469,40 @@ async function tmdbHome(categoryId) {
   }
 }
 
+// ---------- 在线更新（新壳测试版：公开仓 tauri-spike-test） ----------
+// 策略：新壳未转正前更新指向公开仓测试包，不碰正式 orange-releases；
+// 转正时改这里的仓库/tag/资产名即可。下载复用正式版多通道分段逻辑
+// （测速/续传/校验），进度经事件队列推界面。
+const UPDATE_RELEASE_BASE =
+  'https://github.com/dxawi/orange-tauri/releases/download/tauri-spike-test/';
+const UPDATE_ASSET_NAMES = {
+  setup: 'orange-tauri-spike-setup.exe',
+  portable: 'orange-tauri-spike-portable.zip',
+};
+let updateDownloading = false;
+async function fetchUpdateRelease() {
+  const res = await fetch(
+    'https://api.github.com/repos/dxawi/orange-tauri/releases/tags/tauri-spike-test',
+    { headers: { 'User-Agent': 'orange-tauri' }, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error(`检查更新失败 HTTP ${res.status}`);
+  return res.json();
+}
+function updateAsset(rel, kind) {
+  const name = UPDATE_ASSET_NAMES[kind];
+  return ((rel && rel.assets) || []).find((a) => a.name === name) || null;
+}
+function openDownloaded(file, launch) {
+  try {
+    if (process.platform === 'win32') {
+      // 安装包直接打开引导安装；免安装 zip 在文件夹里定位
+      const args = launch ? ['/C', 'start', '', file] : [file];
+      const cmd = launch ? 'cmd' : 'explorer';
+      const finalArgs = launch ? args : ['/select,', file];
+      spawn(cmd, finalArgs, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    }
+  } catch (_) {}
+}
+
 // ---------- RPC 方法表（对齐 preload 的数据类方法） ----------
 const methods = {
   getStore: async () => ({
@@ -476,11 +513,16 @@ const methods = {
     favorites: store.favorites.map((v) => withPosterProxy({ ...v }, {})),
     history: store.history.map((v) => withPosterProxy({ ...v }, {})),
   }),
-  setStore: async (patch) => {
+  setStore: async (patch, from) => {
+    const changed = {};
     for (const k of ['configUrl', 'configHistory', 'favorites', 'history', 'lastHome', 'placeholderPics']) {
-      if (patch && k in patch) store[k] = patch[k];
+      if (patch && k in patch) { store[k] = patch[k]; changed[k] = patch[k]; }
     }
     saveStore();
+    // 双窗口数据一致：小窗存进度/浏览窗口删历史，另一窗口同步
+    if (Object.keys(changed).length) {
+      pushEvent('store:changed', { patch: changed, from: from || '' });
+    }
     return true;
   },
   loadConfig: async (url) => {
@@ -590,8 +632,8 @@ const methods = {
   play: async (key, flag, episodeId) => {
     const site = siteByKey(key);
     const r = await engine.play(site, flag, episodeId);
-    // parse=1 解析页嗅探需隐藏窗口，Tauri 阶段暂缺：原样返回，
-    // 界面走既有失败提示；功能对齐阶段用 WebView 补。
+    // parse=1 且静态嗅探/解析接口没拿到直链：垫片调壳隐藏窗口
+    // 真加载嗅探（sniff_parse），这里把 headers/UA 带回去给它。
     let localProxy = '';
     try {
       const raw = r.url.startsWith('proxy://')
@@ -624,7 +666,18 @@ const methods = {
     const lower = r.url.toLowerCase();
     const kind = lower.includes('.m3u8') || lower.includes('type=m3u8') ? 'hls'
       : lower.split('?')[0].endsWith('.flv') ? 'flv' : 'native';
-    return { url: proxyUrlFor(r.url, r.headers), rawUrl: r.url, kind, parse: r.parse };
+    const headers = r.headers || {};
+    return {
+      url: proxyUrlFor(r.url, headers), rawUrl: r.url, kind, parse: r.parse,
+      headers, userAgent: headers['User-Agent'] || headers['user-agent'] || '',
+    };
+  },
+  // 嗅探拿到直链后经本机代理包装（与 play 正常路径同形状）
+  wrapPlayUrl: async (url, headers) => {
+    const lower = String(url || '').toLowerCase();
+    const kind = lower.includes('.m3u8') || lower.includes('type=m3u8') ? 'hls'
+      : lower.split('?')[0].endsWith('.flv') ? 'flv' : 'native';
+    return { url: proxyUrlFor(url, headers || {}), rawUrl: url, kind, parse: 0 };
   },
   transcode: async (url, reason) => {
     const r = await transcoder.start(String(url || ''), { reason: String(reason || '') });
@@ -650,7 +703,51 @@ const methods = {
         : lower.split('?')[0].endsWith('.flv') ? 'flv' : 'native',
     };
   },
-  checkUpdate: async () => ({ hasUpdate: false, version: 'tauri-spike' }),
+  checkUpdate: async () => {
+    const rel = await fetchUpdateRelease();
+    const asset = updateAsset(rel, 'portable');
+    return {
+      version: 'tauri-spike（新壳测试版）',
+      latestAt: asset ? asset.updated_at : rel.published_at,
+      size: asset ? asset.size : 0,
+    };
+  },
+  downloadUpdate: async (kind) => {
+    if (updateDownloading) throw new Error('正在下载更新包，等它下完再点');
+    updateDownloading = true;
+    try {
+      let meta = { size: 0, sha256: '' };
+      try {
+        const asset = updateAsset(await fetchUpdateRelease(), kind);
+        if (asset) {
+          meta = {
+            size: Number(asset.size) || 0,
+            sha256: String(asset.digest || '').startsWith('sha256:')
+              ? String(asset.digest).slice(7).toLowerCase() : '',
+          };
+        }
+      } catch (_) { /* API 连不上退化为大小/文件头校验 */ }
+      const name = UPDATE_ASSET_NAMES[kind];
+      if (!name) throw new Error(`未知更新包类型：${kind}`);
+      const direct = UPDATE_RELEASE_BASE + name;
+      const candidates = [
+        ...PROXY_PREFIXES.map((prefix) => ({
+          name: prefix.replace('https://', '').replace(/\/$/, ''),
+          url: prefix + direct,
+        })),
+        { name: 'GitHub直连', url: direct },
+      ];
+      const downloads = path.join(os.homedir(), 'Downloads');
+      const result = await downloadUpdateFile(kind, downloads, meta, {
+        candidates,
+        fileName: name,
+        expectZip: name.endsWith('.zip'),
+        onProgress: (prog) => pushEvent('update:progress', prog),
+      });
+      openDownloaded(result.file, kind === 'setup');
+      return result;
+    } finally { updateDownloading = false; }
+  },
 };
 
 // ---------- HTTP 服务：RPC + 事件 + 流代理（同端口） ----------

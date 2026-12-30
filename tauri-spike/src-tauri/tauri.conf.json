@@ -12,11 +12,12 @@
         "minHeight": 600,
         "minWidth": 960,
         "resizable": true,
-        "title": "一个橙子（Tauri 新壳）",
+        "title": "一个橙子",
         "url": "app/index.html",
         "width": 1280
       }
-    ]
+    ],
+    "withGlobalTauri": true
   },
   "build": {
     "frontendDist": "../frontend"
@@ -34,6 +35,6 @@
     }
   },
   "identifier": "com.jianyingshi.orange.taurispike",
-  "productName": "一个橙子Tauri尖峰",
-  "version": "0.1.0"
+  "productName": "一个橙子（新壳测试）",
+  "version": "0.2.0"
 }

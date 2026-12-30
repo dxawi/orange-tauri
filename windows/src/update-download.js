@@ -405,7 +405,7 @@ async function downloadSingle(channel, partFile, meta, opts, emit) {
   }
 }
 
-async function verifyFile(file, meta) {
+async function verifyFile(file, meta, opts = {}) {
   const stat = fs.statSync(file);
   if (meta.size && stat.size !== meta.size) {
     throw new Error(`大小对不上（下到 ${stat.size}，应为 ${meta.size}）`);
@@ -414,8 +414,12 @@ async function verifyFile(file, meta) {
   const head = Buffer.alloc(2);
   fs.readSync(fd, head, 0, 2, 0);
   fs.closeSync(fd);
-  if (head[0] !== 0x4d || head[1] !== 0x5a) {
-    throw new Error('下载内容不是 Windows 程序（MZ 头不对）');
+  const isMz = head[0] === 0x4d && head[1] === 0x5a;
+  const isZip = head[0] === 0x50 && head[1] === 0x4b;
+  if (opts.expectZip ? !isZip : !isMz) {
+    throw new Error(opts.expectZip
+      ? '下载内容不是 zip 包（PK 头不对）'
+      : '下载内容不是 Windows 程序（MZ 头不对）');
   }
   const hash = crypto.createHash('sha256');
   await new Promise((resolve, reject) => {
@@ -442,7 +446,7 @@ async function downloadUpdate(kind, destDir, meta = {}, opts = {}) {
   o.fetchImpl = fetchImpl;
   const candidates = o.candidates || updateCandidates(kind);
   fs.mkdirSync(destDir, { recursive: true });
-  const fileName = UPDATE_ASSETS[kind];
+  const fileName = o.fileName || UPDATE_ASSETS[kind];
   const partFile = path.join(destDir, `${fileName}.part`);
   const destFile = path.join(destDir, fileName);
 
@@ -501,10 +505,10 @@ async function downloadUpdate(kind, destDir, meta = {}, opts = {}) {
           ranked, probes, partFile, total, o, emit, meta);
         let verified;
         try {
-          verified = await verifyFile(partFile, { ...meta, size: meta.size || total });
+          verified = await verifyFile(partFile, { ...meta, size: meta.size || total }, o);
         } catch (verifyErr) {
           await repairSegments(ranked, probes, partFile, total, o, emit);
-          verified = await verifyFile(partFile, { ...meta, size: meta.size || total });
+          verified = await verifyFile(partFile, { ...meta, size: meta.size || total }, o);
         }
         emit({ channel: label, received: total, total }, true);
         fs.renameSync(partFile, destFile);
@@ -535,7 +539,7 @@ async function downloadUpdate(kind, destDir, meta = {}, opts = {}) {
       }, emit);
       let verified;
       try {
-        verified = await verifyFile(partFile, meta);
+        verified = await verifyFile(partFile, meta, o);
       } catch (verifyErr) {
         // 内容校验失败才删掉重下（网络失败/切通道不删）
         try { fs.unlinkSync(partFile); } catch (_) {}

@@ -1,18 +1,136 @@
 // 一个橙子 Tauri 新壳：界面 renderer 复用正式版，数据走 Node sidecar
 // （sidecar-bundle/server.js + node.exe，资源目录随包分发）。
-// 壳职责：拉起/回收 sidecar、窗口控制、小窗原型。
+// 壳职责：拉起/回收 sidecar、窗口角色（主/浏览/小窗）、小窗全套、
+// parse=1 解析页隐藏窗口嗅探、退出收尾。省内存：嗅探窗用完即毁、
+// 同时只开一个；小窗是主播放器窗口直接缩小（同一 video 不重拉流），
+// 与正式 Electron 版行为对齐。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use std::time::{Duration, Instant};
+use tauri::{
+    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, PhysicalPosition,
+    RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 #[derive(Default)]
 struct Sidecar {
     port: Mutex<Option<u16>>,
     child: Mutex<Option<Child>>,
+}
+
+/// 窗口角色与小窗状态（对齐正式版 windowRoles）。
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Main,
+    Browse,
+    Mini,
+}
+
+#[derive(Clone)]
+struct WinRec {
+    role: Role,
+    saved_pos: Option<(f64, f64)>, // 变小窗前逻辑位置
+    saved_size: Option<(f64, f64)>,
+    was_maximized: bool,
+    mini_before_fullscreen: Option<((f64, f64), (f64, f64))>,
+    programmatic_close: bool,
+}
+
+#[derive(Default)]
+struct Shell {
+    wins: Mutex<HashMap<String, WinRec>>,
+    mini_bounds: Mutex<Option<((f64, f64), (f64, f64))>>, // (pos,size) 逻辑像素
+    drag: Mutex<Option<(PhysicalPosition<f64>, PhysicalPosition<i32>)>>,
+    claim_acked: AtomicBool,
+    quit_acks: AtomicU32,
+    quitting: AtomicBool,
+    sniffing: AtomicBool,
+}
+
+fn role_of(shell: &Shell, label: &str) -> Role {
+    shell
+        .wins
+        .lock()
+        .unwrap()
+        .get(label)
+        .map(|r| r.role)
+        .unwrap_or(Role::Main)
+}
+
+fn set_role(shell: &Shell, label: &str, role: Role) {
+    let mut wins = shell.wins.lock().unwrap();
+    let rec = wins.entry(label.to_string()).or_insert(WinRec {
+        role: Role::Main,
+        saved_pos: None,
+        saved_size: None,
+        was_maximized: false,
+        mini_before_fullscreen: None,
+        programmatic_close: false,
+    });
+    rec.role = role;
+}
+
+fn logical_pos_size(w: &WebviewWindow) -> Option<((f64, f64), (f64, f64))> {
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let pos = w.outer_position().ok()?;
+    let size = w.inner_size().ok()?;
+    Some((
+        (pos.x as f64 / scale, pos.y as f64 / scale),
+        (size.width as f64 / scale, size.height as f64 / scale),
+    ))
+}
+
+fn mini_bounds_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|d| d.join("mini-bounds.json"))
+}
+
+fn load_mini_bounds(app: &AppHandle, shell: &Shell) {
+    if let Some(file) = mini_bounds_file(app) {
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                let g = |k: &str| v.get(k).and_then(|x| x.as_f64());
+                if let (Some(x), Some(y), Some(w), Some(h)) =
+                    (g("x"), g("y"), g("width"), g("height"))
+                {
+                    if w >= 280.0 && h >= 158.0 {
+                        *shell.mini_bounds.lock().unwrap() = Some(((x, y), (w, h)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn save_mini_bounds(app: &AppHandle, shell: &Shell) {
+    let bounds = *shell.mini_bounds.lock().unwrap();
+    if let (Some(((x, y), (w, h))), Some(file)) = (bounds, mini_bounds_file(app)) {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(
+            file,
+            serde_json::json!({"x":x,"y":y,"width":w,"height":h}).to_string(),
+        );
+    }
+}
+
+fn remember_mini(app: &AppHandle, shell: &Shell, w: &WebviewWindow) {
+    if w.is_fullscreen().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+        return;
+    }
+    if let Some(bounds) = logical_pos_size(w) {
+        *shell.mini_bounds.lock().unwrap() = Some(bounds);
+        save_mini_bounds(app, shell);
+    }
 }
 
 /// 界面问 sidecar 端口（没起来返回 null，垫片重试）。
@@ -21,46 +139,528 @@ fn sidecar_port(state: State<'_, Sidecar>) -> Option<u16> {
     *state.port.lock().unwrap()
 }
 
-/// 开小窗原型：无边框、置顶、可拖动（前端 data-tauri-drag-region），
-/// 加载 HLS 测试页。已开则聚焦。（小窗全套对齐阶段再补）
-#[tauri::command]
-fn open_mini(app: AppHandle) -> Result<(), String> {
-    if let Some(w) = app.get_webview_window("mini") {
-        let _ = w.show();
-        let _ = w.set_focus();
-        return Ok(());
-    }
-    WebviewWindowBuilder::new(&app, "mini", WebviewUrl::App("spike.html".into()))
-        .title("小窗原型")
-        .inner_size(480.0, 300.0)
-        .min_inner_size(320.0, 200.0)
-        .decorations(false)
-        .always_on_top(true)
-        .resizable(true)
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// 窗口控制（renderer 顶栏自绘按钮走这里）：minimize/maximize/close。
-#[tauri::command]
-fn window_control(app: AppHandle, action: String) -> Result<(), String> {
-    let w = app
-        .get_webview_window("main")
-        .ok_or_else(|| "no main window".to_string())?;
-    match action.as_str() {
-        "minimize" => w.minimize(),
-        "maximize" => {
-            if w.is_maximized().unwrap_or(false) {
-                w.unmaximize()
-            } else {
-                w.maximize()
+fn browse_url(target: &serde_json::Value) -> String {
+    let mut qs: Vec<String> = Vec::new();
+    for key in ["view", "site", "q"] {
+        if let Some(v) = target.get(key).and_then(|x| x.as_str()) {
+            if !v.is_empty() {
+                qs.push(format!("{key}={}", url_encode(v)));
             }
         }
-        "close" => w.close(),
+    }
+    if qs.is_empty() {
+        "app/index.html".to_string()
+    } else {
+        format!("app/index.html?{}", qs.join("&"))
+    }
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 主播放器直接变小窗：先开浏览窗口占原位置，再把当前窗口缩成
+/// 置顶小窗（同一 video 继续播）。对齐正式版 becomeDesktopMini。
+#[tauri::command]
+fn become_mini(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+    target: serde_json::Value,
+) -> Result<bool, String> {
+    let label = window.label().to_string();
+    if role_of(&shell, &label) == Role::Mini {
+        return Ok(true);
+    }
+    let saved = logical_pos_size(&window);
+    let was_maximized = window.is_maximized().unwrap_or(false);
+    {
+        let mut wins = shell.wins.lock().unwrap();
+        let rec = wins.entry(label.clone()).or_insert(WinRec {
+            role: Role::Main,
+            saved_pos: None,
+            saved_size: None,
+            was_maximized: false,
+            mini_before_fullscreen: None,
+            programmatic_close: false,
+        });
+        rec.saved_pos = saved.map(|(p, _)| p);
+        rec.saved_size = saved.map(|(_, s)| s);
+        rec.was_maximized = was_maximized;
+        rec.role = Role::Mini;
+    }
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+    }
+    if was_maximized {
+        let _ = window.unmaximize();
+    }
+    // 浏览窗口（已有就先关掉重开，目标页每次不同）
+    if let Some(old) = app.get_webview_window("browse") {
+        set_programmatic_close(&shell, "browse");
+        let _ = old.close();
+    }
+    let (bw, bh) = saved.map(|(_, s)| s).unwrap_or((1280.0, 820.0));
+    let mut builder = WebviewWindowBuilder::new(
+        &app,
+        "browse",
+        WebviewUrl::App(browse_url(&target).into()),
+    )
+    .title("一个橙子")
+    .inner_size(bw.max(960.0), bh.max(600.0))
+    .min_inner_size(960.0, 600.0)
+    .decorations(false)
+    .resizable(true);
+    if let Some(((x, y), _)) = saved {
+        builder = builder.position(x, y);
+    }
+    let browse = builder.build().map_err(|e| e.to_string())?;
+    set_role(&shell, "browse", Role::Browse);
+    if was_maximized {
+        let _ = browse.maximize();
+    }
+    // 当前窗口缩成小窗
+    let _ = window.set_title("一个橙子小窗");
+    let _ = window.set_min_size(Some(LogicalSize::new(280.0, 158.0)));
+    let _ = window.set_max_size::<LogicalSize<f64>>(None);
+    let bounds = *shell.mini_bounds.lock().unwrap();
+    let ((mx, my), (mw, mh)) = match bounds {
+        Some(b) => b,
+        None => {
+            // 默认右下角 440x248（工作区内）
+            let (mut x, mut y) = (100.0, 100.0);
+            if let Ok(Some(monitor)) = window.current_monitor() {
+                let scale = monitor.scale_factor();
+                let area = monitor.work_area();
+                x = (area.position.x as f64 + area.size.width as f64) / scale - 440.0 - 24.0;
+                y = (area.position.y as f64 + area.size.height as f64) / scale - 248.0 - 24.0;
+            }
+            ((x, y), (440.0, 248.0))
+        }
+    };
+    let _ = window.set_size(LogicalSize::new(mw, mh));
+    let _ = window.set_position(LogicalPosition::new(mx, my));
+    let _ = window.set_always_on_top(true);
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    let _ = browse.set_focus();
+    Ok(true)
+}
+
+fn set_programmatic_close(shell: &Shell, label: &str) {
+    if let Some(rec) = shell.wins.lock().unwrap().get_mut(label) {
+        rec.programmatic_close = true;
+    }
+}
+
+/// 小窗返回：关浏览窗口，播放窗口恢复原大小/位置/最大化。
+#[tauri::command]
+fn return_from_mini(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    let label = window.label().to_string();
+    if role_of(&shell, &label) != Role::Mini {
+        return Ok(false);
+    }
+    remember_mini(&app, &shell, &window);
+    if let Some(browse) = app.get_webview_window("browse") {
+        set_programmatic_close(&shell, "browse");
+        let _ = browse.close();
+    }
+    let (saved_pos, saved_size, was_maximized) = {
+        let mut wins = shell.wins.lock().unwrap();
+        match wins.get_mut(&label) {
+            Some(rec) => {
+                rec.role = Role::Main;
+                rec.mini_before_fullscreen = None;
+                (rec.saved_pos, rec.saved_size, rec.was_maximized)
+            }
+            None => (None, None, false),
+        }
+    };
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+    }
+    let _ = window.set_always_on_top(false);
+    let _ = window.set_title("一个橙子");
+    let _ = window.set_min_size(Some(LogicalSize::new(960.0, 600.0)));
+    let _ = window.set_max_size::<LogicalSize<f64>>(None);
+    if let Some((w, h)) = saved_size {
+        let _ = window.set_size(LogicalSize::new(w.max(960.0), h.max(600.0)));
+    }
+    if let Some((x, y)) = saved_pos {
+        let _ = window.set_position(LogicalPosition::new(x, y));
+    }
+    if was_maximized {
+        let _ = window.maximize();
+    }
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(true)
+}
+
+#[tauri::command]
+fn close_mini_self(window: WebviewWindow, shell: State<'_, Shell>) -> Result<bool, String> {
+    // 只关小窗自己，浏览窗口保留（角色 Mini 时 close 不触发全退）
+    if role_of(&shell, window.label()) == Role::Mini {
+        window.close().map_err(|e| e.to_string())?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn minimize_mini(window: WebviewWindow) -> Result<bool, String> {
+    window.minimize().map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn fullscreen_mini(
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    let label = window.label().to_string();
+    if window.is_fullscreen().unwrap_or(false) {
+        let _ = window.set_fullscreen(false);
+        // 退出全屏恢复小窗大小位置
+        let bounds = {
+            let mut wins = shell.wins.lock().unwrap();
+            wins.get_mut(&label)
+                .and_then(|r| r.mini_before_fullscreen.take())
+        };
+        if let Some(((x, y), (w, h))) = bounds {
+            let _ = window.set_size(LogicalSize::new(w, h));
+            let _ = window.set_position(LogicalPosition::new(x, y));
+        }
+        let _ = window.set_always_on_top(true);
+    } else {
+        if let Some(bounds) = logical_pos_size(&window) {
+            if let Some(rec) = shell.wins.lock().unwrap().get_mut(&label) {
+                rec.mini_before_fullscreen = Some(bounds);
+            }
+        }
+        let _ = window.set_max_size::<LogicalSize<f64>>(None);
+        window.set_fullscreen(true).map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn exit_fullscreen_mini(
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    if window.is_fullscreen().unwrap_or(false) {
+        return fullscreen_mini(window, shell);
+    }
+    Ok(true)
+}
+
+/// 小窗拖动：渲染层只发信号，壳用光标物理坐标算位移、尺寸钉死，
+/// 防 Windows 显示缩放单位误差把小窗越拖越大（正式版同理）。
+#[tauri::command]
+fn drag_mini_start(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    if role_of(&shell, window.label()) != Role::Mini
+        || window.is_fullscreen().unwrap_or(false)
+    {
+        return Ok(false);
+    }
+    let cursor = app.cursor_position().map_err(|e| e.to_string())?;
+    let pos = window.outer_position().map_err(|e| e.to_string())?;
+    *shell.drag.lock().unwrap() = Some((cursor, pos));
+    Ok(true)
+}
+
+#[tauri::command]
+fn drag_mini_move(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    let drag = *shell.drag.lock().unwrap();
+    if let Some((start_cursor, start_pos)) = drag {
+        let cursor = app.cursor_position().map_err(|e| e.to_string())?;
+        let x = start_pos.x + (cursor.x - start_cursor.x).round() as i32;
+        let y = start_pos.y + (cursor.y - start_cursor.y).round() as i32;
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+    Ok(true)
+}
+
+#[tauri::command]
+fn drag_mini_end(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    *shell.drag.lock().unwrap() = None;
+    if role_of(&shell, window.label()) == Role::Mini {
+        remember_mini(&app, &shell, &window);
+    }
+    Ok(true)
+}
+
+/// 浏览窗口点新集：先让小窗停播并关掉，再在本窗口播，不双声。
+#[tauri::command]
+async fn claim_playback(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    let caller = window.label().to_string();
+    let minis: Vec<String> = shell
+        .wins
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(label, rec)| rec.role == Role::Mini && *label != &caller)
+        .map(|(label, _)| label.clone())
+        .collect();
+    for label in minis {
+        shell.claim_acked.store(false, Ordering::SeqCst);
+        let _ = app.emit_to(EventTarget::webview_window(&label), "stop-for-claim", ());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && !shell.claim_acked.load(Ordering::SeqCst) {
+            tokio_sleep(50).await;
+        }
+        if let Some(w) = app.get_webview_window(&label) {
+            let _ = w.close();
+        }
+        shell.wins.lock().unwrap().remove(&label);
+    }
+    Ok(true)
+}
+
+async fn tokio_sleep(ms: u64) {
+    // 无 tokio 依赖：用 std 线程睡在 async 命令里会占线程池一小会，
+    // claim/quit 都是低频操作，可接受；换成 future 让出更干净但需引依赖。
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+#[tauri::command]
+fn claim_ack(shell: State<'_, Shell>) -> bool {
+    shell.claim_acked.store(true, Ordering::SeqCst);
+    true
+}
+
+#[tauri::command]
+fn quit_ack(shell: State<'_, Shell>) -> bool {
+    shell.quit_acks.fetch_add(1, Ordering::SeqCst);
+    true
+}
+
+/// 关主/浏览窗口 = 退出整个 App：通知各窗口存进度停播，等 ack
+/// （超时不等死）再退出，不留小窗声音。
+fn quit_whole_app(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    if shell.quitting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    shell.quit_acks.store(0, Ordering::SeqCst);
+    let count = app.webview_windows().len() as u32;
+    let _ = app.emit("prepare-quit", ());
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline {
+            let shell = handle.state::<Shell>();
+            if shell.quit_acks.load(Ordering::SeqCst) >= count {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        handle.exit(0);
+    });
+}
+
+/// 窗口控制（界面自绘按钮，只作用于自己窗口）：close 走全退逻辑。
+#[tauri::command]
+fn window_control(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+    action: String,
+) -> Result<bool, String> {
+    match action.as_str() {
+        "minimize" => window.minimize(),
+        "maximize" => {
+            if window.is_maximized().unwrap_or(false) {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+        }
+        "close" => {
+            if role_of(&shell, window.label()) == Role::Mini {
+                window.close()
+            } else {
+                quit_whole_app(&app);
+                Ok(())
+            }
+        }
         _ => return Err(format!("unknown action {action}")),
     }
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn minimize_window(window: WebviewWindow) -> Result<bool, String> {
+    window.minimize().map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+fn restore_window(window: WebviewWindow) -> Result<bool, String> {
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    let _ = window.show();
+    let _ = window.set_focus();
+    Ok(true)
+}
+
+#[tauri::command]
+fn open_external(url: String) -> Result<bool, String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("只打开 http/https 链接".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(true)
+}
+
+/// parse=1 解析页真加载嗅探：隐藏窗口加载播放页，注入脚本钩
+/// fetch/XHR/video 与资源列表，发现 m3u8/mp4/flv 写进 document.title，
+/// 壳轮询标题拿到直链后立刻毁窗。同时只开一个（省内存），15 秒超时。
+#[tauri::command]
+async fn sniff_parse(
+    app: AppHandle,
+    shell: State<'_, Shell>,
+    url: String,
+    user_agent: Option<String>,
+) -> Result<String, String> {
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Ok(String::new());
+    }
+    if shell.sniffing.swap(true, Ordering::SeqCst) {
+        return Ok(String::new()); // 已有嗅探在跑，不叠开窗口吃内存
+    }
+    let result = sniff_parse_inner(&app, &url, user_agent.as_deref()).await;
+    shell.sniffing.store(false, Ordering::SeqCst);
+    result
+}
+
+const SNIFF_SCRIPT: &str = r#"
+(function () {
+  if (window.__orangeSniff) return;
+  window.__orangeSniff = true;
+  var found = '';
+  function hit(u) {
+    if (found || !u) return;
+    try { u = new URL(u, location.href).href; } catch (e) { return; }
+    var low = u.toLowerCase();
+    if ((low.indexOf('.m3u8') >= 0 || low.indexOf('.mp4') >= 0 || low.indexOf('.flv') >= 0)
+        && !/google|baidu|doubleclick|analytics/.test(low)) {
+      found = u;
+      document.title = 'ORANGE_SNIFF:' + u;
+    }
+  }
+  function scan() {
+    try {
+      var v = document.querySelector('video');
+      if (v) hit(v.currentSrc || v.src);
+      document.querySelectorAll('source').forEach(function (s) { hit(s.src); });
+      performance.getEntriesByType('resource').forEach(function (r) { hit(r.name); });
+    } catch (e) {}
+  }
+  try {
+    var of = window.fetch;
+    window.fetch = function () {
+      try { hit(typeof arguments[0] === 'string' ? arguments[0] : arguments[0].url); } catch (e) {}
+      return of.apply(this, arguments);
+    };
+    var oo = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (m, u) { hit(u); return oo.apply(this, arguments); };
+  } catch (e) {}
+  setInterval(scan, 500);
+  document.addEventListener('DOMContentLoaded', scan);
+})();
+"#;
+
+async fn sniff_parse_inner(
+    app: &AppHandle,
+    url: &str,
+    user_agent: Option<&str>,
+) -> Result<String, String> {
+    if let Some(old) = app.get_webview_window("sniff") {
+        let _ = old.destroy();
+    }
+    let parsed = tauri::Url::parse(url).map_err(|e| e.to_string())?;
+    let mut builder = WebviewWindowBuilder::new(app, "sniff", WebviewUrl::External(parsed))
+        .title("嗅探")
+        .inner_size(960.0, 540.0)
+        .visible(false)
+        .skip_taskbar(true)
+        .decorations(false)
+        .initialization_script(SNIFF_SCRIPT);
+    if let Some(ua) = user_agent {
+        if !ua.is_empty() {
+            builder = builder.user_agent(ua);
+        }
+    }
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut found = String::new();
+    while Instant::now() < deadline {
+        tokio_sleep(300).await;
+        if let Ok(title) = win.title() {
+            if let Some(u) = title.strip_prefix("ORANGE_SNIFF:") {
+                found = u.to_string();
+                break;
+            }
+        }
+        // 页面可能后加载脚本，定期补注入扫描（幂等）
+        let _ = win.eval(SNIFF_SCRIPT);
+    }
+    let _ = win.destroy();
+    Ok(found)
 }
 
 /// 找 sidecar bundle：打包后在资源目录 sidecar-bundle/；
@@ -90,7 +690,6 @@ fn spawn_sidecar(app: &AppHandle) {
         eprintln!("[sidecar] bundle not found");
         return;
     };
-    // node：bundle 自带 node.exe 优先，开发机回退系统 node
     let bundled_node = bundle.join(if cfg!(windows) { "node.exe" } else { "node" });
     let node = if bundled_node.exists() {
         bundled_node
@@ -107,7 +706,6 @@ fn spawn_sidecar(app: &AppHandle) {
     cmd.arg(bundle.join("server.js"))
         .current_dir(&bundle)
         .env("ORANGE_USER_DATA", &user_data)
-        // 内存封顶：sidecar 堆上限 256MB，防缓存/蜘蛛把内存吃爆
         .env("NODE_OPTIONS", "--max-old-space-size=256")
         .env("ORANGE_SIDECAR_STDIN_WATCH", "1")
         .stdin(Stdio::piped())
@@ -147,21 +745,76 @@ fn spawn_sidecar(app: &AppHandle) {
 fn main() {
     let app = tauri::Builder::default()
         .manage(Sidecar::default())
+        .manage(Shell::default())
         .setup(|app| {
+            let shell = app.state::<Shell>();
+            load_mini_bounds(app.handle(), &shell);
+            set_role(&shell, "main", Role::Main);
             spawn_sidecar(app.handle());
             Ok(())
         })
+        .on_window_event(|window, event| {
+            let app = window.app_handle();
+            let shell = app.state::<Shell>();
+            let label = window.label().to_string();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    let (role, programmatic) = shell
+                        .wins
+                        .lock()
+                        .unwrap()
+                        .get(&label)
+                        .map(|r| (r.role, r.programmatic_close))
+                        .unwrap_or((Role::Main, false));
+                    if role != Role::Mini && !programmatic
+                        && !shell.quitting.load(Ordering::SeqCst)
+                    {
+                        api.prevent_close();
+                        quit_whole_app(&app);
+                    }
+                }
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    if role_of(&shell, &label) == Role::Mini {
+                        if let Some(w) = app.get_webview_window(&label) {
+                            remember_mini(&app, &shell, &w);
+                        }
+                    }
+                    let _ = app.emit_to(
+                        EventTarget::webview_window(&label),
+                        "window-maximized",
+                        window.is_maximized().unwrap_or(false),
+                    );
+                }
+                WindowEvent::Destroyed => {
+                    shell.wins.lock().unwrap().remove(&label);
+                }
+                _ => {}
+            }
+        })
         .invoke_handler(tauri::generate_handler![
-            open_mini,
+            sidecar_port,
+            become_mini,
+            return_from_mini,
+            close_mini_self,
+            minimize_mini,
+            fullscreen_mini,
+            exit_fullscreen_mini,
+            drag_mini_start,
+            drag_mini_move,
+            drag_mini_end,
+            claim_playback,
+            claim_ack,
+            quit_ack,
             window_control,
-            sidecar_port
+            minimize_window,
+            restore_window,
+            open_external,
+            sniff_parse
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri spike");
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
-            // 关 stdin 让 sidecar 自己收尾（存 store/停转码/回收蜘蛛），
-            // 再兜底 kill，不留孤儿进程占内存
             let child = {
                 let state = app_handle.state::<Sidecar>();
                 let taken = state.child.lock().unwrap().take();
@@ -169,7 +822,7 @@ fn main() {
             };
             if let Some(mut child) = child {
                 drop(child.stdin.take());
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                std::thread::sleep(Duration::from_millis(300));
                 let _ = child.kill();
             }
         }
