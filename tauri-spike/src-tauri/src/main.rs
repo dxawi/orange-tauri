@@ -164,7 +164,8 @@ fn main() {
             // 再兜底 kill，不留孤儿进程占内存
             let child = {
                 let state = app_handle.state::<Sidecar>();
-                state.child.lock().unwrap().take()
+                let taken = state.child.lock().unwrap().take();
+                taken
             };
             if let Some(mut child) = child {
                 drop(child.stdin.take());
