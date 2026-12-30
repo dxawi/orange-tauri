@@ -1,0 +1,78 @@
+name: tauri-spike
+
+# spike：验证 Tauri2 + mpv 内嵌在 Windows 能否编出可运行 exe。手动触发，不影响现有构建。
+# 结论见 tauri-spike/README.md。文件放在 tauri-spike/ci/ 仅作存档；要启用需复制到 .github/workflows/。
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'tauri-spike/**'
+      - 'windows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tauri-spike/src-tauri
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install frontend deps
+        working-directory: tauri-spike
+        run: npm install
+
+      # libmpv：用 shinchiro 的 mpv-dev 包（带 libmpv-2.dll + import lib + headers）
+      # 注意：该 release 资产名/URL 可能变动，构建时若 404 需到 https://sourceforge.net/projects/mpv-player-windows/files/libmpv/ 核对最新名。
+      - name: Download libmpv (shinchiro mpv-dev)
+        run: |
+          $url = 'https://sourceforge.net/projects/mpv-player-windows/files/libmpv/mpv-dev-x86_64-20240929-git-0f8f7f5.7z/download'
+          Invoke-WebRequest -Uri $url -OutFile mpv-dev.7z -UserAgent 'Mozilla/5.0'
+          7z x mpv-dev.7z -ompv-dev
+          Get-ChildItem -Recurse mpv-dev | Select-Object -First 40 FullName
+
+      - name: Stage libmpv for linking
+        run: |
+          New-Item -ItemType Directory -Force -Path tauri-spike/src-tauri/libs | Out-Null
+          # import library 可能是 libmpv.dll.a 或 mpv.lib，统一拷过去并打印
+          Copy-Item mpv-dev/*.dll tauri-spike/src-tauri/libs/ -ErrorAction SilentlyContinue
+          Copy-Item mpv-dev/*.a   tauri-spike/src-tauri/libs/ -ErrorAction SilentlyContinue
+          Copy-Item mpv-dev/*.lib tauri-spike/src-tauri/libs/ -ErrorAction SilentlyContinue
+          Get-ChildItem tauri-spike/src-tauri/libs
+          # 给 libmpv2 crate 指路
+          "MPV_LIB_DIR=$((Resolve-Path tauri-spike/src-tauri/libs).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Build Tauri app (no bundle, just exe)
+        working-directory: tauri-spike
+        run: npm run tauri build -- --no-bundle
+
+      - name: Stage exe + dll
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-spike | Out-Null
+          Copy-Item tauri-spike/src-tauri/target/release/*.exe dist-spike/
+          Copy-Item tauri-spike/src-tauri/libs/*.dll dist-spike/ -ErrorAction SilentlyContinue
+          Get-ChildItem dist-spike
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauri-spike-windows
+          path: dist-spike/
+          if-no-files-found: error
