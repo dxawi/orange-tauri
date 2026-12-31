@@ -24,14 +24,19 @@
   function sidecarBase() {
     if (!basePromise) {
       basePromise = (async function () {
-        for (var i = 0; i < 100; i++) {
+        for (var i = 0; i < 200; i++) {
           try {
+            var st = await invoke('sidecar_status');
+            if (st && st.port) return 'http://127.0.0.1:' + st.port;
+            if (st && st.error) throw new Error(st.error);
             var port = await invoke('sidecar_port');
             if (port) return 'http://127.0.0.1:' + port;
-          } catch (e) {}
+          } catch (e) {
+            if (e && /sidecar-bundle|启动失败/.test(String(e.message || e))) throw e;
+          }
           await new Promise(function (r) { setTimeout(r, 300); });
         }
-        throw new Error('sidecar 未启动');
+        throw new Error('sidecar 未启动（等了60秒，日志在应用数据目录 sidecar.log）');
       })();
       basePromise.catch(function () { basePromise = null; });
     }

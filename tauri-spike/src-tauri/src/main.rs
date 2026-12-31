@@ -22,6 +22,7 @@ use tauri::{
 struct Sidecar {
     port: Mutex<Option<u16>>,
     child: Mutex<Option<Child>>,
+    error: Mutex<Option<String>>,
 }
 
 /// 窗口角色与小窗状态（对齐正式版 windowRoles）。
@@ -137,6 +138,27 @@ fn remember_mini(app: &AppHandle, shell: &Shell, w: &WebviewWindow) {
 #[tauri::command]
 fn sidecar_port(state: State<'_, Sidecar>) -> Option<u16> {
     *state.port.lock().unwrap()
+}
+
+#[tauri::command]
+fn sidecar_status(state: State<'_, Sidecar>) -> serde_json::Value {
+    serde_json::json!({
+        "port": *state.port.lock().unwrap(),
+        "error": state.error.lock().unwrap().clone(),
+    })
+}
+
+fn sidecar_log(app: &AppHandle, msg: &str) {
+    eprintln!("[sidecar] {msg}");
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true).append(true).open(dir.join("sidecar.log"))
+        {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
 }
 
 fn browse_url(target: &serde_json::Value) -> String {
@@ -476,6 +498,7 @@ fn quit_ack(shell: State<'_, Shell>) -> bool {
 fn quit_whole_app(app: &AppHandle) {
     let shell = app.state::<Shell>();
     if shell.quitting.swap(true, Ordering::SeqCst) {
+        app.exit(0); // 第二次点关闭：强制退出，绝不关不掉
         return;
     }
     shell.quit_acks.store(0, Ordering::SeqCst);
@@ -483,7 +506,7 @@ fn quit_whole_app(app: &AppHandle) {
     let _ = app.emit("prepare-quit", ());
     let handle = app.clone();
     std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_millis(1500);
+        let deadline = Instant::now() + Duration::from_millis(1200);
         while Instant::now() < deadline {
             let shell = handle.state::<Shell>();
             if shell.quit_acks.load(Ordering::SeqCst) >= count {
@@ -669,7 +692,13 @@ fn find_bundle(app: &AppHandle) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(res) = app.path().resource_dir() {
         candidates.push(res.join("sidecar-bundle"));
+        candidates.push(res.join("resources").join("sidecar-bundle"));
         candidates.push(res.clone());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("resources").join("sidecar-bundle"));
+        }
     }
     if let Ok(exe) = std::env::current_exe() {
         let mut dir = exe.parent().map(|p| p.to_path_buf());
@@ -687,9 +716,12 @@ fn find_bundle(app: &AppHandle) -> Option<PathBuf> {
 
 fn spawn_sidecar(app: &AppHandle) {
     let Some(bundle) = find_bundle(app) else {
-        eprintln!("[sidecar] bundle not found");
+        let msg = "未找到 sidecar-bundle：免安装版要先把压缩包完整解压再运行，不能在压缩包里直接双击；或改用安装包".to_string();
+        sidecar_log(app, &msg);
+        *app.state::<Sidecar>().error.lock().unwrap() = Some(msg);
         return;
     };
+    sidecar_log(app, &format!("bundle={}", bundle.display()));
     let bundled_node = bundle.join(if cfg!(windows) { "node.exe" } else { "node" });
     let node = if bundled_node.exists() {
         bundled_node
@@ -710,14 +742,24 @@ fn spawn_sidecar(app: &AppHandle) {
         .env("ORANGE_SIDECAR_STDIN_WATCH", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW，不弹黑框
     }
+    sidecar_log(app, &format!("spawn {} {}", node.display(), bundle.join("server.js").display()));
     match cmd.spawn() {
         Ok(mut child) => {
+            if let Some(stderr) = child.stderr.take() {
+                let handle = app.clone();
+                std::thread::spawn(move || {
+                    for line in BufReader::new(stderr).lines() {
+                        let Ok(line) = line else { break };
+                        sidecar_log(&handle, &format!("stderr: {line}"));
+                    }
+                });
+            }
             if let Some(stdout) = child.stdout.take() {
                 let handle = app.clone();
                 std::thread::spawn(move || {
@@ -727,7 +769,12 @@ fn spawn_sidecar(app: &AppHandle) {
                             if let Ok(port) = p.trim().parse::<u16>() {
                                 let state = handle.state::<Sidecar>();
                                 *state.port.lock().unwrap() = Some(port);
-                                println!("[sidecar] port {port}");
+                                *state.error.lock().unwrap() = None;
+                                if let Ok(dir) = handle.path().app_data_dir() {
+                                    let _ = std::fs::create_dir_all(&dir);
+                                    let _ = std::fs::write(dir.join("sidecar-port.txt"), port.to_string());
+                                }
+                                sidecar_log(&handle, &format!("port {port}"));
                             }
                         } else {
                             println!("[sidecar] {line}");
@@ -738,7 +785,11 @@ fn spawn_sidecar(app: &AppHandle) {
             let state = app.state::<Sidecar>();
             *state.child.lock().unwrap() = Some(child);
         }
-        Err(e) => eprintln!("[sidecar] spawn failed: {e}"),
+        Err(e) => {
+            let msg = format!("sidecar 启动失败: {e}（node={}）", node.display());
+            sidecar_log(app, &msg);
+            *app.state::<Sidecar>().error.lock().unwrap() = Some(msg);
+        }
     }
 }
 
@@ -751,6 +802,26 @@ fn main() {
             load_mini_bounds(app.handle(), &shell);
             set_role(&shell, "main", Role::Main);
             spawn_sidecar(app.handle());
+            // 看门狗：sidecar 没起来/早退自动重试，最多 3 次
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                for attempt in 1..=3 {
+                    std::thread::sleep(Duration::from_secs(6));
+                    let state = handle.state::<Sidecar>();
+                    if state.port.lock().unwrap().is_some() { return; }
+                    let dead = {
+                        let mut guard = state.child.lock().unwrap();
+                        match guard.as_mut() {
+                            Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+                            None => true,
+                        }
+                    };
+                    if dead {
+                        sidecar_log(&handle, &format!("sidecar 未起来，重试 {attempt}/3"));
+                        spawn_sidecar(&handle);
+                    }
+                }
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -793,6 +864,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             sidecar_port,
+            sidecar_status,
             become_mini,
             return_from_mini,
             close_mini_self,

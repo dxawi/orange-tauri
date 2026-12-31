@@ -41,22 +41,23 @@ for (const d of ['python-runtime', 'java-runtime', 'java-host', 'ffmpeg-runtime'
     console.log('runtime missing (skipped):', d);
   }
 }
-// node 依赖：只带 cheerio/acorn 及其传递依赖（从 windows/node_modules 挑，
-// 没有就靠 CI 先 npm install）。cheerio 依赖链手动列全。
-const deps = [
-  'cheerio', 'cheerio-select', 'css-select', 'css-what', 'dom-serializer',
-  'domelementtype', 'domhandler', 'domutils', 'entities', 'htmlparser2',
-  'parse5', 'parse5-htmlparser2-tree-adapter', 'parse5-parser-stream',
-  'boolbase', 'nth-check', 'acorn', 'undici',
-];
-let missing = [];
-for (const d of deps) {
+// node 依赖：从 cheerio/acorn 递归补全传递依赖（手动列会漏，如
+// cheerio 1.2 的 encoding-sniffer），缺了直接构建失败，不出坏包。
+import { readFileSync } from 'node:fs';
+const seen = new Set(); const queue = ['cheerio', 'acorn']; const missing = [];
+while (queue.length) {
+  const d = queue.shift();
+  if (seen.has(d)) continue; seen.add(d);
   const p = join(win, 'node_modules', d);
-  if (existsSync(p)) {
-    cpSync(p, join(dst, 'node_modules', d), { recursive: true });
-  } else missing.push(d);
+  if (!existsSync(p)) { missing.push(d); continue; }
+  cpSync(p, join(dst, 'node_modules', d), { recursive: true });
+  try {
+    const pkg = JSON.parse(readFileSync(join(p, 'package.json'), 'utf8'));
+    for (const dep of Object.keys(pkg.dependencies || {})) queue.push(dep);
+  } catch (_) {}
 }
-if (missing.length) console.log('deps missing (CI 需先在 windows/ npm install):', missing.join(','));
+console.log('deps bundled:', [...seen].join(','));
+if (missing.length) { console.error('deps missing:', missing.join(',')); process.exit(1); }
 writeFileSync(join(dst, 'package.json'),
   JSON.stringify({ name: 'orange-sidecar', private: true, version: '0.1.0' }, null, 2));
 
