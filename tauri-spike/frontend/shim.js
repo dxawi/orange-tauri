@@ -24,11 +24,11 @@
   function sidecarBase() {
     if (!basePromise) {
       basePromise = (async function () {
-        for (var i = 0; i < 200; i++) {
+        for (var i = 0; i < 400; i++) {
           try {
             var st = await invoke('sidecar_status');
             if (st && st.port) return 'http://127.0.0.1:' + st.port;
-            if (st && st.error) throw new Error(st.error);
+            if (st && st.gaveUp && st.error) throw new Error(st.error);
             var port = await invoke('sidecar_port');
             if (port) return 'http://127.0.0.1:' + port;
           } catch (e) {
@@ -36,7 +36,7 @@
           }
           await new Promise(function (r) { setTimeout(r, 300); });
         }
-        throw new Error('sidecar 未启动（等了60秒，日志在应用数据目录 sidecar.log）');
+        throw new Error('sidecar 未启动（等了120秒，壳还在重试或被杀软拦截）');
       })();
       basePromise.catch(function () { basePromise = null; });
     }

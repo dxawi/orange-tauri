@@ -23,6 +23,10 @@ struct Sidecar {
     port: Mutex<Option<u16>>,
     child: Mutex<Option<Child>>,
     error: Mutex<Option<String>>,
+    stderr_tail: Mutex<Vec<String>>,
+    attempts: Mutex<u32>,
+    gave_up: AtomicBool,
+    spawned_at: Mutex<Option<Instant>>,
 }
 
 /// 窗口角色与小窗状态（对齐正式版 windowRoles）。
@@ -145,6 +149,9 @@ fn sidecar_status(state: State<'_, Sidecar>) -> serde_json::Value {
     serde_json::json!({
         "port": *state.port.lock().unwrap(),
         "error": state.error.lock().unwrap().clone(),
+        "attempts": *state.attempts.lock().unwrap(),
+        "gaveUp": state.gave_up.load(Ordering::SeqCst),
+        "stderr": state.stderr_tail.lock().unwrap().join("\n"),
     })
 }
 
@@ -714,11 +721,13 @@ fn find_bundle(app: &AppHandle) -> Option<PathBuf> {
         .find(|p| p.join("server.js").exists())
 }
 
-fn spawn_sidecar(app: &AppHandle) {
+fn spawn_sidecar(app: &AppHandle, attempt: u32) {
     let Some(bundle) = find_bundle(app) else {
         let msg = "未找到 sidecar-bundle：免安装版要先把压缩包完整解压再运行，不能在压缩包里直接双击；或改用安装包".to_string();
         sidecar_log(app, &msg);
-        *app.state::<Sidecar>().error.lock().unwrap() = Some(msg);
+        let state = app.state::<Sidecar>();
+        *state.error.lock().unwrap() = Some(msg);
+        state.gave_up.store(true, Ordering::SeqCst);
         return;
     };
     sidecar_log(app, &format!("bundle={}", bundle.display()));
@@ -734,21 +743,37 @@ fn spawn_sidecar(app: &AppHandle) {
         .unwrap_or_else(|_| bundle.join(".orange-data"));
     let _ = std::fs::create_dir_all(&user_data);
 
+    // 清掉旧端口文件，避免读到上次运行的残留端口
+    let _ = std::fs::remove_file(user_data.join("sidecar-port.txt"));
+    {
+        let state = app.state::<Sidecar>();
+        *state.attempts.lock().unwrap() = attempt;
+        *state.spawned_at.lock().unwrap() = Some(Instant::now());
+        state.stderr_tail.lock().unwrap().clear();
+    }
+    // 策略轮换：真机上 node 曾无声不起来（杀软拦截/stdin 管道差异都可能），
+    // 第1次常规；第2次不用 stdin 管道；第3次起再去掉 NODE_OPTIONS。
     let mut cmd = Command::new(&node);
     cmd.arg(bundle.join("server.js"))
         .current_dir(&bundle)
         .env("ORANGE_USER_DATA", &user_data)
-        .env("NODE_OPTIONS", "--max-old-space-size=256")
-        .env("ORANGE_SIDECAR_STDIN_WATCH", "1")
-        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if attempt < 3 {
+        cmd.env("NODE_OPTIONS", "--max-old-space-size=256");
+    }
+    if attempt == 1 {
+        cmd.env("ORANGE_SIDECAR_STDIN_WATCH", "1")
+            .stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW，不弹黑框
     }
-    sidecar_log(app, &format!("spawn {} {}", node.display(), bundle.join("server.js").display()));
+    sidecar_log(app, &format!("spawn attempt={attempt} {} {}", node.display(), bundle.join("server.js").display()));
     match cmd.spawn() {
         Ok(mut child) => {
             if let Some(stderr) = child.stderr.take() {
@@ -756,6 +781,12 @@ fn spawn_sidecar(app: &AppHandle) {
                 std::thread::spawn(move || {
                     for line in BufReader::new(stderr).lines() {
                         let Ok(line) = line else { break };
+                        {
+                            let state = handle.state::<Sidecar>();
+                            let mut tail = state.stderr_tail.lock().unwrap();
+                            tail.push(line.clone());
+                            while tail.len() > 20 { tail.remove(0); }
+                        }
                         sidecar_log(&handle, &format!("stderr: {line}"));
                     }
                 });
@@ -801,25 +832,69 @@ fn main() {
             let shell = app.state::<Shell>();
             load_mini_bounds(app.handle(), &shell);
             set_role(&shell, "main", Role::Main);
-            spawn_sidecar(app.handle());
-            // 看门狗：sidecar 没起来/早退自动重试，最多 3 次
+            spawn_sidecar(app.handle(), 1);
+            // 看门狗：轮询端口文件+TCP 健康检查（不只靠 stdout 一行，
+            // stdout 管道被吞/缓冲时也能发现）；子进程早退或 25 秒没起来
+            // 就换策略重试，最多 5 次，失败原因（含 stderr 尾巴）透传界面。
             let handle = app.handle().clone();
             std::thread::spawn(move || {
-                for attempt in 1..=3 {
-                    std::thread::sleep(Duration::from_secs(6));
+                let mut attempt: u32 = 1;
+                loop {
+                    std::thread::sleep(Duration::from_millis(500));
                     let state = handle.state::<Sidecar>();
                     if state.port.lock().unwrap().is_some() { return; }
-                    let dead = {
-                        let mut guard = state.child.lock().unwrap();
-                        match guard.as_mut() {
-                            Some(c) => matches!(c.try_wait(), Ok(Some(_))),
-                            None => true,
+                    if state.gave_up.load(Ordering::SeqCst) { return; }
+                    // 端口文件通道
+                    if let Ok(dir) = handle.path().app_data_dir() {
+                        if let Ok(text) = std::fs::read_to_string(dir.join("sidecar-port.txt")) {
+                            if let Ok(port) = text.trim().parse::<u16>() {
+                                use std::net::TcpStream;
+                                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                                if TcpStream::connect_timeout(&addr, Duration::from_millis(800)).is_ok() {
+                                    *state.port.lock().unwrap() = Some(port);
+                                    *state.error.lock().unwrap() = None;
+                                    sidecar_log(&handle, &format!("port {port} (port-file)"));
+                                    return;
+                                }
+                            }
                         }
-                    };
-                    if dead {
-                        sidecar_log(&handle, &format!("sidecar 未起来，重试 {attempt}/3"));
-                        spawn_sidecar(&handle);
                     }
+                    let (exit_status, alive_secs) = {
+                        let mut guard = state.child.lock().unwrap();
+                        let st = match guard.as_mut() {
+                            Some(c) => match c.try_wait() {
+                                Ok(Some(s)) => Some(s.to_string()),
+                                _ => None,
+                            },
+                            None => Some("no child".to_string()),
+                        };
+                        let secs = state.spawned_at.lock().unwrap()
+                            .map(|t| t.elapsed().as_secs()).unwrap_or(0);
+                        (st, secs)
+                    };
+                    let hung = exit_status.is_none() && alive_secs >= 25;
+                    if exit_status.is_none() && !hung { continue; }
+                    let tail = state.stderr_tail.lock().unwrap().join(" | ");
+                    let reason = if hung {
+                        format!("sidecar 25秒没起来（第{attempt}次）{}", if tail.is_empty() { String::new() } else { format!("：{tail}") })
+                    } else {
+                        format!("sidecar 已退出（第{attempt}次，{}）{}", exit_status.unwrap_or_default(),
+                            if tail.is_empty() { "，无错误输出，可能是杀软拦截了 node.exe".to_string() } else { format!("：{tail}") })
+                    };
+                    sidecar_log(&handle, &reason);
+                    *state.error.lock().unwrap() = Some(reason);
+                    if hung {
+                        if let Some(mut c) = state.child.lock().unwrap().take() {
+                            let _ = c.kill();
+                        }
+                    }
+                    if attempt >= 5 {
+                        state.gave_up.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_secs(2));
+                    spawn_sidecar(&handle, attempt);
                 }
             });
             Ok(())

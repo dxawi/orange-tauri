@@ -11,6 +11,21 @@
  * 与正式版同路径，界面拿到的代理地址形状不变。
  * 启动后 stdout 打一行 ORANGE_SIDECAR_PORT=<port> 给 Tauri 壳。
  */
+// 启动留痕：require 阶段崩了也要在数据目录留下原因，壳能读到
+try {
+  const _fs = require('fs'); const _path = require('path');
+  const _ud = process.env.ORANGE_USER_DATA;
+  if (_ud) {
+    _fs.mkdirSync(_ud, { recursive: true });
+    _fs.appendFileSync(_path.join(_ud, 'sidecar-boot.log'),
+      `boot ${new Date().toISOString()} pid=${process.pid}\n`);
+    process.on('uncaughtException', (e) => {
+      try { _fs.writeFileSync(_path.join(_ud, 'sidecar-error.txt'), String((e && e.stack) || e)); } catch (_) {}
+      console.error(e);
+      if (!['EPIPE', 'ECONNRESET'].includes(e && e.code)) process.exit(1);
+    });
+  }
+} catch (_) {}
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -868,6 +883,12 @@ server.on('connection', (socket) => {
 server.on('clientError', (err, socket) => { try { socket.destroy(); } catch (_) {} });
 server.listen(0, '127.0.0.1', () => {
   proxyPort = server.address().port;
+  // 端口文件通道：stdout 管道万一被吞，壳轮询这个文件也能拿到端口
+  try {
+    const tmp = path.join(userData, 'sidecar-port.txt.tmp');
+    fs.writeFileSync(tmp, String(proxyPort));
+    fs.renameSync(tmp, path.join(userData, 'sidecar-port.txt'));
+  } catch (_) {}
   console.log(`ORANGE_SIDECAR_PORT=${proxyPort}`);
 });
 
