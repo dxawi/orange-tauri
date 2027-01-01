@@ -19,6 +19,19 @@ $jlink = (Get-Command jlink -ErrorAction Stop).Source
 Write-Host "JDK: $javac"
 & java -version 2>&1 | Out-Host
 
+$stage = 'fetch-deps'
+# 公开仓不存二进制 jar，deps 缺失时现场从 Maven Central 拉（fetch-java-deps.ps1）。
+# 此前 workflow 只跑 prepare-java 没跑 fetch，CI 上 deps 不存在，
+# javac classpath 为空报 okhttp3 包不存在、java-runtime 没生成。
+$depsDir = Join-Path $javaDir 'deps'
+if (-not (Test-Path (Join-Path $depsDir 'okhttp-4.12.0.jar'))) {
+  Write-Host 'java deps missing, fetching from Maven Central...'
+  & (Join-Path $PSScriptRoot 'fetch-java-deps.ps1')
+  if (-not (Test-Path (Join-Path $depsDir 'okhttp-4.12.0.jar'))) {
+    throw 'java deps fetch failed: okhttp jar still missing'
+  }
+}
+
 $stage = 'compile'
 # ---- 编译宿主 ----
 if (Test-Path $hostOut) { Remove-Item $hostOut -Recurse -Force }
