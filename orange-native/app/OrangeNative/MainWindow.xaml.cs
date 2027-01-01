@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.4.8";
+    private const string AppVersion = "0.4.9";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private Vod? _bannerVod, _detailVod;
     private string _detailSiteKey = "";
     private int _flagIndex, _epIndex;
+    private readonly List<Button> _flagButtons = new();
     private bool _mini, _fullscreen, _seeking, _ready;
     private long _searchToken;
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -157,7 +158,7 @@ public sealed partial class MainWindow : Window
             SiteBox.SelectedIndex = 0;
             _suppressSiteEvent = false;
             _site = _sites[0];
-            await LoadHomeAsync();
+            await LoadHomeAsync(categoriesOnly: true); // 首页=TMDB推荐，分类留顶部
         }
         else await LoadTmdbAsync();
     }
@@ -167,7 +168,7 @@ public sealed partial class MainWindow : Window
         try
         {
             var t = await _sidecar.TmdbHomeAsync();
-            ShowPosters(t.List, "热门推荐");
+            ShowPosters(t.List, "热门推荐 · 点海报多站搜索");
         }
         catch { EmptyText.Text = "推荐加载失败，去设置里填配置地址"; }
     }
@@ -196,10 +197,10 @@ public sealed partial class MainWindow : Window
     {
         if (!_ready || _suppressSiteEvent || SiteBox.SelectedIndex < 0 || SiteBox.SelectedIndex >= _sites.Count) return;
         _site = _sites[SiteBox.SelectedIndex];
-        await LoadHomeAsync();
+        await LoadHomeAsync(categoriesOnly: true);
     }
 
-    private async Task LoadHomeAsync()
+    private async Task LoadHomeAsync(bool categoriesOnly = false)
     {
         if (_site == null) return;
         var site = _site;
@@ -218,6 +219,7 @@ public sealed partial class MainWindow : Window
                 CategoryBar.Children.Add(b);
             }
             _category = null; _page = 1; _pageCount = 1;
+            if (categoriesOnly) { await LoadTmdbAsync(); return; }
             LoadMoreBtn.Visibility = Visibility.Collapsed;
             var list = home.List;
             if ((list.Count == 0 || list.All(v => string.IsNullOrEmpty(v.DisplayPic)))
@@ -328,7 +330,7 @@ public sealed partial class MainWindow : Window
         LeavePlayerIfOpen();
         SettingsLayer.Visibility = Visibility.Collapsed;
         DetailLayer.Visibility = Visibility.Collapsed;
-        _ = LoadHomeAsync();
+        _ = LoadTmdbAsync(); // 主页=TMDB推荐，点海报多站搜
     }
 
     private List<Vod> VisibleSaved(List<Vod> list) => list.Where(v =>
@@ -495,7 +497,7 @@ public sealed partial class MainWindow : Window
         DetailTitle.Text = v.Name;
         DetailMeta.Text = "加载详情…";
         DetailContent.Text = "";
-        FlagBar.Children.Clear();
+        FlagBar.Children.Clear(); _flagButtons.Clear();
         EpisodeGrid.ItemsSource = null;
         DetailPic.Source = null;
         try { DetailPic.Source = new BitmapImage(new Uri(v.DisplayPic)); } catch { }
@@ -529,12 +531,23 @@ public sealed partial class MainWindow : Window
             try { DetailPic.Source = new BitmapImage(new Uri(d.DisplayPic)); } catch { }
             UpdateFavBtn();
             FlagBar.Children.Clear();
+            _flagButtons.Clear();
+            // 线路换行排（两层起），不用一排横滚、滚动条不挡字
+            StackPanel? row = null; double rowWidth = 0;
             for (int i = 0; i < d.PlaySources.Count; i++)
             {
                 int idx = i;
-                var b = new Button { Content = d.PlaySources[i].Flag, Style = (Style)RootGrid.Resources["ChipBtn"] };
+                string flag = d.PlaySources[i].Flag ?? "";
+                var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"] };
                 b.Click += (_, _) => SelectFlag(idx);
-                FlagBar.Children.Add(b);
+                double w = flag.Length * 16 + 44;
+                if (row == null || rowWidth + w > 1080)
+                {
+                    row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    FlagBar.Children.Add(row); rowWidth = 0;
+                }
+                row.Children.Add(b); rowWidth += w + 8;
+                _flagButtons.Add(b);
             }
             if (d.PlaySources.Count > 0)
             {
@@ -560,8 +573,8 @@ public sealed partial class MainWindow : Window
     {
         if (_detailVod == null || idx < 0 || idx >= _detailVod.PlaySources.Count) return;
         _flagIndex = idx;
-        for (int i = 0; i < FlagBar.Children.Count; i++)
-            if (FlagBar.Children[i] is Button b)
+        for (int i = 0; i < _flagButtons.Count; i++)
+            if (_flagButtons[i] is Button b)
                 b.Background = i == idx
                     ? new Microsoft.UI.Xaml.Media.SolidColorBrush(
                         Windows.UI.Color.FromArgb(255, 255, 122, 26))
