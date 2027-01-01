@@ -89,7 +89,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           # 免安装版需带 sidecar-bundle 资源目录，打 zip 便携包（解压后运行 exe）
           New-Item -ItemType Directory -Force dist/portable | Out-Null
-          Copy-Item tauri-spike/src-tauri/target/release/orange-tauri-spike.exe dist/portable/
+          Copy-Item "tauri-spike/src-tauri/target/release/一个橙子.exe" dist/portable/
           Copy-Item -Recurse tauri-spike/sidecar-bundle dist/portable/sidecar-bundle
           Compress-Archive -Path dist/portable/* -DestinationPath dist/orange-tauri-spike-portable.zip -Force
           $setup = Get-ChildItem tauri-spike/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
