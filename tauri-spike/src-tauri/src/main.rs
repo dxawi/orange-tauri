@@ -517,20 +517,43 @@ fn quit_ack(shell: State<'_, Shell>) -> bool {
     true
 }
 
-/// 关主/浏览窗口 = 退出整个 App：通知各窗口存进度停播，等 ack
-/// （超时不等死）再退出，不留小窗声音。
+/// 杀 sidecar 整个进程树（node+蜘蛛/转码子进程），不留孤儿。
+fn kill_sidecar_tree(app: &AppHandle) {
+    let child = {
+        let state = app.state::<Sidecar>();
+        let taken = state.child.lock().unwrap().take();
+        taken
+    };
+    if let Some(mut child) = child {
+        drop(child.stdin.take());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = Command::new("taskkill")
+                .args(["/T", "/F", "/PID", &child.id().to_string()])
+                .creation_flags(0x0800_0000)
+                .output();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+/// 关主/浏览窗口 = 立刻退出整个 App（2027-01-01 真机：关不掉要
+/// 任务管理器）。通知各窗口存进度停播，最多等 600ms，超时直接
+/// 杀进程树+硬退出，不被窗口/事件拦截卡住；第二次点关闭立刻硬退。
 fn quit_whole_app(app: &AppHandle) {
     let shell = app.state::<Shell>();
     if shell.quitting.swap(true, Ordering::SeqCst) {
-        app.exit(0); // 第二次点关闭：强制退出，绝不关不掉
-        return;
+        kill_sidecar_tree(app);
+        std::process::exit(0);
     }
     shell.quit_acks.store(0, Ordering::SeqCst);
     let count = app.webview_windows().len() as u32;
     let _ = app.emit("prepare-quit", ());
     let handle = app.clone();
     std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_millis(1200);
+        let deadline = Instant::now() + Duration::from_millis(600);
         while Instant::now() < deadline {
             let shell = handle.state::<Shell>();
             if shell.quit_acks.load(Ordering::SeqCst) >= count {
@@ -538,7 +561,8 @@ fn quit_whole_app(app: &AppHandle) {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        handle.exit(0);
+        kill_sidecar_tree(&handle);
+        std::process::exit(0);
     });
 }
 
@@ -1048,26 +1072,7 @@ fn main() {
         .expect("error while running tauri spike");
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
-            let child = {
-                let state = app_handle.state::<Sidecar>();
-                let taken = state.child.lock().unwrap().take();
-                taken
-            };
-            if let Some(mut child) = child {
-                drop(child.stdin.take());
-                std::thread::sleep(Duration::from_millis(300));
-                // 杀整个进程树：node 拉起的蜘蛛/转码子进程不留孤儿吃 CPU
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    let _ = Command::new("taskkill")
-                        .args(["/T", "/F", "/PID", &child.id().to_string()])
-                        .creation_flags(0x0800_0000)
-                        .output();
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-            }
+            kill_sidecar_tree(app_handle);
         }
     });
 }

@@ -128,6 +128,7 @@ const engine = new Engine(
   (site) => {
     const key = `${site.api}|${site.ext}`;
     if (!jsSpiders.has(key)) jsSpiders.set(key, new JsSpider(site, jsLocalStore, proxyBase));
+    touchSpider(key); trimSpiders(new Set([key]));
     return jsSpiders.get(key);
   },
   (site) => {
@@ -142,6 +143,7 @@ const engine = new Engine(
         proxyBase, cacheDir: path.join(userData, 'py_cache'),
       }));
     }
+    touchSpider(key); trimSpiders(new Set([key]));
     return pySpiders.get(key);
   },
   (site) => {
@@ -152,6 +154,7 @@ const engine = new Engine(
         proxyBase, cacheDir: jarCacheDir(),
       }));
     }
+    touchSpider(key); trimSpiders(new Set([key]));
     return jarSpiders.get(key);
   },
   (site) => {
@@ -171,19 +174,46 @@ function disposeAllSpiders() {
   }
   try { disposeSharedHost(); } catch (_) {}
 }
-// 闲置回收：10 分钟没用过的蜘蛛子进程释放，省内存（当前站除外）
+// 进程封顶+快速回收（2027-01-01 真机：搜索触全站后 91 个子进程、
+// 内存 1.35GB 不回收）。每站一个 python/java 子进程，搜索一轮能起
+// 上百个；必须 LRU 封顶，超了立刻杀最久没用的闲置蜘蛛（忙的不杀，
+// 等它闲下来由定时器补杀）。闲置 90 秒回收（原 10 分钟太久）。
 const spiderLastUsed = new Map();
+const SPIDER_CAPS = [[pySpiders, 6], [jarSpiders, 4], [jsSpiders, 8]];
+function spiderBusy(s) {
+  return Boolean((s.pending && s.pending.size > 0) || s.callRunning
+    || (s.pendingCalls && s.pendingCalls.length > 0));
+}
+function touchSpider(key) { spiderLastUsed.set(key, Date.now()); }
+function trimSpiders(keepKeys) {
+  for (const [map, cap] of SPIDER_CAPS) {
+    if (map.size <= cap) continue;
+    const sorted = [...map.entries()]
+      .sort((a, b) => (spiderLastUsed.get(a[0]) || 0)
+        - (spiderLastUsed.get(b[0]) || 0));
+    for (const [key, spider] of sorted) {
+      if (map.size <= cap) break;
+      if (keepKeys && keepKeys.has(key)) continue;
+      if (spiderBusy(spider)) continue;
+      try { spider.dispose(); } catch (_) {}
+      map.delete(key); spiderLastUsed.delete(key);
+    }
+  }
+}
 setInterval(() => {
   const now = Date.now();
-  for (const [map] of [[jsSpiders], [pySpiders], [jarSpiders]]) {
+  for (const [map] of SPIDER_CAPS) {
     for (const [key, spider] of map) {
-      if (now - (spiderLastUsed.get(key) || 0) > 10 * 60 * 1000) {
+      const idleMs = map === jsSpiders ? 180 * 1000 : 90 * 1000;
+      if (now - (spiderLastUsed.get(key) || 0) > idleMs
+        && !spiderBusy(spider)) {
         try { spider.dispose(); } catch (_) {}
         map.delete(key); spiderLastUsed.delete(key);
       }
     }
   }
-}, 60 * 1000).unref();
+  trimSpiders(null);
+}, 30 * 1000).unref();
 
 const transcoder = new Transcoder();
 const streamHandler = createStreamHandler({
@@ -642,6 +672,13 @@ const methods = {
         });
       },
     });
+    // 搜索触了全站蜘蛛：立刻封顶回收，只留当前站（防进程繁殖）
+    try {
+      const cur = engine.config?.sites.find((s) => s.key === currentKey);
+      trimSpiders(cur ? new Set([
+        `${cur.api}|${cur.ext}`, `${cur.key}|${cur.api}|${cur.ext}`,
+      ]) : null);
+    } catch (_) {}
     if (latestSearchToken === (token || 0)) {
       while (resultCache.size >= RESULT_CACHE_MAX) {
         resultCache.delete(resultCache.keys().next().value);
