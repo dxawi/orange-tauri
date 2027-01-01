@@ -765,7 +765,7 @@ const methods = {
     const rel = await fetchUpdateRelease();
     const asset = updateAsset(rel, 'portable');
     return {
-      version: 'tauri-spike（新壳测试版）',
+      version: '1.0.0',
       latestAt: asset ? asset.updated_at : rel.published_at,
       size: asset ? asset.size : 0,
     };
