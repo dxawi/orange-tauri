@@ -1023,7 +1023,17 @@ fn main() {
             if let Some(mut child) = child {
                 drop(child.stdin.take());
                 std::thread::sleep(Duration::from_millis(300));
+                // 杀整个进程树：node 拉起的蜘蛛/转码子进程不留孤儿吃 CPU
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    let _ = Command::new("taskkill")
+                        .args(["/T", "/F", "/PID", &child.id().to_string()])
+                        .creation_flags(0x0800_0000)
+                        .output();
+                }
                 let _ = child.kill();
+                let _ = child.wait();
             }
         }
     });

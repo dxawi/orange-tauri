@@ -96,19 +96,30 @@
     if (polling) return;
     polling = true;
     (async function loop() {
+      var failStreak = 0;
       for (;;) {
         try {
           var base = await sidecarBase();
           var r = await fetch(base + '/events?since=' + eventSeq);
           var j = await r.json();
           eventSeq = j.seq;
+          failStreak = 0;
           (j.events || []).forEach(function (ev) {
             (listeners[ev.type] || []).forEach(function (cb) {
               try { cb(ev.payload); } catch (e) {}
             });
           });
-        } catch (e) {}
-        await new Promise(function (res) { setTimeout(res, 1000); });
+        } catch (e) {
+          failStreak += 1;
+          // sidecar 确认起不来就停轮询，不后台空转吃 CPU
+          if (/后台服务启动失败/.test(String((e && e.message) || e))) {
+            polling = false;
+            return;
+          }
+        }
+        // 失败退避：1s 起翻倍封顶 30s
+        var wait = Math.min(1000 * Math.pow(2, failStreak), 30000);
+        await new Promise(function (res) { setTimeout(res, wait); });
       }
     })();
   }
