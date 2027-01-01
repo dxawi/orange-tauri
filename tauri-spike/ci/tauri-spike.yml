@@ -77,12 +77,12 @@ jobs:
           if (-not $setup) { throw 'NSIS installer not found' }
           $inst = 'C:\orange-smoke'
           Start-Process $setup.FullName -ArgumentList '/S',"/D=$inst" -Wait
-          foreach ($f in @("$inst\orange-tauri-spike.exe","$inst\sidecar-bundle\node.exe","$inst\sidecar-bundle\server.js")) {
+          foreach ($f in @("$inst\一个橙子.exe","$inst\sidecar-bundle\node.exe","$inst\sidecar-bundle\server.js")) {
             if (-not (Test-Path $f)) { throw "missing installed file: $f" }
           }
           $dataDir = Join-Path $env:APPDATA 'com.jianyingshi.orange.taurispike'
           Remove-Item (Join-Path $dataDir 'sidecar-port.txt') -ErrorAction SilentlyContinue
-          $app = Start-Process "$inst\orange-tauri-spike.exe" -PassThru
+          $app = Start-Process "$inst\一个橙子.exe" -PassThru
           try {
             $port = $null
             for ($i=0; $i -lt 120; $i++) {
@@ -120,7 +120,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           # 免安装版需带 sidecar-bundle 资源目录，打 zip 便携包（解压后运行 exe）
           New-Item -ItemType Directory -Force dist/portable | Out-Null
-          Copy-Item tauri-spike/src-tauri/target/release/orange-tauri-spike.exe dist/portable/
+          Copy-Item "tauri-spike/src-tauri/target/release/一个橙子.exe" dist/portable/
           Copy-Item -Recurse tauri-spike/sidecar-bundle dist/portable/sidecar-bundle
           Compress-Archive -Path dist/portable/* -DestinationPath dist/orange-tauri-spike-portable.zip -Force
           $setup = Get-ChildItem tauri-spike/src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
