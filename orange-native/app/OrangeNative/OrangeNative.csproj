@@ -15,7 +15,26 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>0.3.1</Version>
+    <Version>0.4.0</Version>
+    <!-- 瘦身（2027-01-01）：只保留中英文卫星资源，其余语言在 workflow
+         组包后按目录再清一遍（WinAppSDK 的 .mui 不受此属性管）。 -->
+    <SatelliteResourceLanguages>en-US;zh-Hans</SatelliteResourceLanguages>
+    <!-- 明确关闭三项看似瘦身、实际危险/无效的发布选项，防以后误开：
+         PublishTrimmed：WinUI 3 XAML {Binding}、System.Text.Json 反射
+           反序列化 Models、Activator.CreateInstance 转换器都靠反射，
+           裁剪（含 TrimMode=partial 裁框架程序集）易运行时才崩，
+           且 WinAppSDK 本身不可裁，收益小风险大，不开。
+         PublishSingleFile：与 WindowsAppSDKSelfContained 不兼容，
+           且 libmpv/sidecar 本就是外部文件，单文件不减 zip 体积。
+         PublishReadyToRun：预编译镜像只会让包更大，不开。 -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishSingleFile>false</PublishSingleFile>
+    <PublishReadyToRun>false</PublishReadyToRun>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <!-- Release 不产 pdb（调试符号对用户无用，workflow 还会再清一遍兜底） -->
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.250606001" />

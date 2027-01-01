@@ -1015,6 +1015,151 @@ function parseCmsXmlVods(xml) {
   });
 }
 
+// ---------- 静态 parse 嗅探（原生版无 WebView，靠这里从解析页 HTML 找直链）----------
+// 候选收集后统一排序：m3u8 优先，其次 mp4/flv；广告/统计域名直接排除，
+// 预告/样片类降权。转义（\/、\u002f、&#47;、%2f 等）先还原再扫，
+// base64 疑似地址解码后校验确为媒体地址才收。iframe/embed 只跟一层。
+const SNIFF_EXT_RANK = { m3u8: 0, mp4: 1, flv: 2, mkv: 3, mov: 4, webm: 5, mpd: 6 };
+const SNIFF_EXTS = Object.keys(SNIFF_EXT_RANK).join('|');
+const SNIFF_AD_HOST_RE = /(doubleclick|googlesyndication|googleadservices|google-analytics|googletagmanager|adservice|adsystem|adserver|cnzz|umeng|growingio|sensorsdata|matomo|piwik|hotjar|clarity\.ms|scorecardresearch|quantserve|adsrvr|adnxs|criteo|taboola|outbrain|popads|exoclick|juicyads|trafficjunky|adsterra|propellerads|onclickads|adcash|hilltopads|clickadu|admaven)/i;
+
+function sniffChar(code) {
+  return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : '';
+}
+
+function decodeSniffEscapes(text) {
+  return String(text || '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => sniffChar(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => sniffChar(parseInt(d, 10)))
+    .replace(/&quot;/gi, '"').replace(/&apos;/gi, "'")
+    .replace(/\\u([0-9a-f]{4})/gi, (_, h) => sniffChar(parseInt(h, 16)))
+    .replace(/\\x([0-9a-f]{2})/gi, (_, h) => sniffChar(parseInt(h, 16)))
+    .replace(/\\+\//g, '/')
+    .replace(/\\(["'`])/g, '$1');
+}
+
+function sniffBaseUrl(html, pageUrl) {
+  const m = String(html || '').match(/<base\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i);
+  if (m) {
+    try { return new URL(decodeSniffEscapes(m[1] || m[2]), pageUrl).toString(); } catch (_) {}
+  }
+  return pageUrl;
+}
+
+function isSniffAdOrStatsUrl(url) {
+  const host = url.hostname.toLowerCase();
+  if (SNIFF_AD_HOST_RE.test(host)) return true;
+  if (host.split('.').some((label) => /^ads?\d*$/.test(label) || /^ad[-_]/.test(label)
+    || /[-_]ads?$/.test(label) || /^(banners?|popunder|advert\w*)$/.test(label))) return true;
+  let path = url.pathname.toLowerCase();
+  try { path = decodeURIComponent(path); } catch (_) {}
+  return /\/(ads?|advert\w*|banners?|popunder|sponsors?|promo|analytics|beacon|collect|tracking)\//.test(path);
+}
+
+/** 从一页 HTML/JSON 文本收集媒体候选，按 m3u8 优先排序，返回 [{url, score, penalty}]。 */
+function sniffCandidatesFromHtml(html, pageUrl) {
+  const base = sniffBaseUrl(html, pageUrl);
+  const found = new Map();
+  let order = 0;
+  const add = (raw, context, extraPenalty) => {
+    const value = String(raw || '').trim().replace(/[)\]};]+$/, '');
+    if (!value || /[\s<>$]/.test(value) || /^(javascript|data|blob|about):/i.test(value)) return;
+    let url;
+    try { url = new URL(value, base); } catch (_) { return; }
+    if (!/^https?:$/.test(url.protocol) || url.toString() === pageUrl) return;
+    const ext = (url.pathname.match(new RegExp(`\\.(${SNIFF_EXTS})$`, 'i')) || [])[1];
+    if (!ext || isSniffAdOrStatsUrl(url)) return;
+    let penalty = extraPenalty || 0;
+    const path = url.pathname.toLowerCase();
+    if (/(^|[/_.\-])(preview|trailer|teaser|sample|promo|ads?)([/_.\-]|$)/.test(path)) penalty += 40;
+    const bonus = /(url|file|src|source|video|play|hls|stream)/i.test(context || '') ? 5 : 0;
+    const score = SNIFF_EXT_RANK[ext.toLowerCase()] * 100 + penalty - bonus;
+    const key = url.toString();
+    const old = found.get(key);
+    if (!old || score < old.score) found.set(key, { url: key, score, penalty, order: order++ });
+  };
+  // 排除 $ 与非 ASCII：采集 API 的 vod_play_url 是「分享页$$$第01集$直链.m3u8」，
+  // 不排除会把 $$$集名$ 一起拼进地址（量子资源实测），拉流必 404
+  const bad = `[^\\s"'<>|\\\\$\\u0080-\\uffff)\`\\]};]`;
+  const scan = (text, allowBase64, extraPenalty = 0) => {
+    const patterns = [
+      new RegExp(`https?:\\/\\/${bad}+?\\.(?:${SNIFF_EXTS})(?=[?#\\s\"'<>)\\]};,]|$)(?:\\?${bad}*)?`, 'gi'),
+      new RegExp(`["'\`](${bad}+?\\.(?:${SNIFF_EXTS})(?=[?#\\s\"'<>)\\]};,]|$)(?:\\?${bad}*)?)["'\`]`, 'gi'),
+      new RegExp(`(?:src|href|data-src|file|url|source)\\s*[:=]\\s*(${bad}+?\\.(?:${SNIFF_EXTS})(?=[?#\\s\"'<>)\\]};,]|$)(?:\\?${bad}*)?)`, 'gi'),
+    ];
+    for (const re of patterns) {
+      for (const m of text.matchAll(re)) {
+        add(m[1] || m[0], text.slice(Math.max(0, m.index - 60), m.index), extraPenalty);
+      }
+    }
+    if (!allowBase64) return;
+    // base64 疑似地址：引号里的长 token 逐个试解，解出媒体地址（或含
+    // 媒体地址的 JSON）才收；上限防大页把 CPU 耗在无意义 token 上
+    let tried = 0;
+    for (const m of text.matchAll(/["'`]([A-Za-z0-9+/=_-]{16,4096})["'`]/g)) {
+      if (++tried > 300) break;
+      let decoded = m[1];
+      for (let round = 0; round < 2; round++) {
+        try {
+          const b64 = decoded.replace(/-/g, '+').replace(/_/g, '/');
+          decoded = Buffer.from(b64 + '='.repeat((4 - (b64.length % 4)) % 4), 'base64').toString('utf8');
+        } catch (_) { decoded = ''; break; }
+        if (!decoded || /[\u0000-\u0008\u000e-\u001f\ufffd]/.test(decoded)) { decoded = ''; break; }
+        if (new RegExp(`\\.(?:${SNIFF_EXTS})(\\?|["'\\s]|$)`, 'i').test(decoded)) {
+          const before = found.size;
+          scan(decoded, false, 2);
+          // 解码结果是裸相对地址时上面的正则不带引号扫不到，单独补一次
+          if (found.size === before) add(decoded.trim(), '', 2);
+          break;
+        }
+        if (!/^[A-Za-z0-9+/=_-]+$/.test(decoded.trim())) break; // 不是双层 base64 就停
+        decoded = decoded.trim();
+      }
+    }
+  };
+  const text = decodeSniffEscapes(html);
+  scan(text, true);
+  // URL 编码过的地址（https%3A%2F%2F…%2Findex.m3u8）再扫一遍还原版
+  if (/%(3a|2f)/i.test(text)) {
+    let decoded = text;
+    for (let i = 0; i < 3; i++) {
+      decoded = decoded.replace(/%(3a|2f|3f|26|3d|25)/gi,
+        (_, h) => sniffChar(parseInt(h, 16)));
+    }
+    if (decoded !== text) scan(decoded, false, 2);
+  }
+  return [...found.values()].sort((a, b) => a.score - b.score || a.order - b.order);
+}
+
+/** 页内 iframe/embed/object 的目标地址（相对补全、去广告统计域名、播放器类优先）。 */
+function sniffFrameUrls(html, pageUrl) {
+  const base = sniffBaseUrl(html, pageUrl);
+  const text = decodeSniffEscapes(html);
+  const out = [];
+  const seen = new Set();
+  const patterns = [
+    /<(?:iframe|embed|frame)\b[^>]*?\b(?:src|data-src)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi,
+    /<object\b[^>]*?\bdata\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/gi,
+  ];
+  for (const re of patterns) {
+    for (const m of text.matchAll(re)) {
+      const raw = (m[1] || m[2] || m[3] || '').trim();
+      if (!raw || /^(javascript|data|blob|about):/i.test(raw)) continue;
+      let url;
+      try { url = new URL(raw, base); } catch (_) { continue; }
+      if (!/^https?:$/.test(url.protocol) || url.toString() === pageUrl) continue;
+      if (isSniffAdOrStatsUrl(url)) continue;
+      if (new RegExp(`\\.(${SNIFF_EXTS}|swf|png|jpe?g|gif|css|ico)(\\?|$)`, 'i').test(url.pathname)) continue;
+      const key = url.toString();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ url: key, rank: /(player|play|embed|video|stream)/i.test(key) ? 0 : 1, order: out.length });
+    }
+  }
+  return out.sort((a, b) => a.rank - b.rank || a.order - b.order).map((f) => f.url);
+}
+
 class Engine {
   constructor(getJsSpider, getPySpider, getJarSpider, resetSpider) {
     this.config = null;
@@ -1296,16 +1441,31 @@ class Engine {
     }
   }
 
-  async sniff(pageUrl, headers) {
+  async sniff(pageUrl, headers, depth = 0, deadline = Date.now() + 12000) {
     try {
-      const html = await fetchText(pageUrl, { headers, timeoutMs: 12000 });
-      const text = html.replace(/\\\//g, '/').replace(/&amp;/g, '&');
-      // 排除 $ 与非 ASCII：采集 API 的 vod_play_url 是「分享页$$$第01集$直链.m3u8」，
-      // 不排除会把 $$$集名$ 一起拼进地址（量子资源实测），拉流必 404
-      const m = text.match(/https?:\/\/[^\s"'<>|\\$\u0080-\uffff]+\.(?:m3u8|mp4|flv)(?:\?[^\s"'<>|\\$\u0080-\uffff]*)?/i)
-        || text.match(/["'](\/\/[^\s"'<>|\\$\u0080-\uffff]+\.(?:m3u8|mp4|flv)(?:\?[^\s"'<>|\\$\u0080-\uffff]*)?)["']/i);
-      if (!m) return '';
-      return m[1] && m[1].startsWith('//') ? `https:${m[1]}` : m[0];
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return '';
+      const html = await fetchText(pageUrl, { headers, timeoutMs: Math.min(12000, remaining) });
+      const best = sniffCandidatesFromHtml(html, pageUrl)[0] || null;
+      // 本页已有干净的 m3u8 直接用，不多等；只有 mp4/降权候选或没找到时
+      // 才跟一层 iframe/embed（解析页常把播放器嵌在 iframe 里），最多
+      // 并发 4 个、共用同一总时限，已有候选时最多再等 5 秒不拖慢播放
+      if (depth === 0 && (!best || best.penalty > 0 || !/\.m3u8(\?|$)/i.test(best.url))) {
+        const frames = sniffFrameUrls(html, pageUrl).slice(0, 4);
+        const frameDeadline = best ? Math.min(deadline, Date.now() + 5000) : deadline;
+        if (frames.length && frameDeadline > Date.now()) {
+          const frameHeaders = { ...(headers || {}) };
+          if (!frameHeaders.Referer && !frameHeaders.referer) frameHeaders.Referer = pageUrl;
+          const results = await Promise.all(frames.map((frameUrl) =>
+            this.sniff(frameUrl, frameHeaders, depth + 1, frameDeadline).catch(() => '')));
+          const frameM3u8 = results.find((u) => /\.m3u8(\?|$)/i.test(u || ''));
+          if (frameM3u8 && (!best || best.penalty > 0 || !/\.m3u8(\?|$)/i.test(best.url))) {
+            return frameM3u8;
+          }
+          if (!best) return results.find(Boolean) || '';
+        }
+      }
+      return best ? best.url : '';
     } catch (_) { return ''; }
   }
 }
@@ -1550,4 +1710,5 @@ module.exports = {
   isSuspiciousPicUrl, imageSize, isPlaceholderImage,
   cleanMetaText, cleanNameList, dedupePlaySources, normalizeSourceName,
   isAdultCategoryName, isAdultVod, filterAdultVods,
+  sniffCandidatesFromHtml, sniffFrameUrls,
 };

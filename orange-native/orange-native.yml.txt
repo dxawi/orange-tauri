@@ -1,0 +1,323 @@
+# 原生版一个橙子（WinUI 3 + libmpv + Node sidecar）Windows 构建。
+# 产物发本仓 prerelease orange-native-test 的 orange-native.zip（免安装，
+# 完整解压后运行 OrangeNative.exe），不用 artifact（配额已满）。
+# 不动正式 Tauri workflow（tauri-spike.yml）与其 Release 资产。
+# 前提：仓库根含 orange-native/、tauri-spike/、windows/ 三个目录
+# （dxawi/orange-tauri 现状）。Muse GitHub App 无 workflows 权限，
+# 本文件需经浏览器加入仓库 .github/workflows/ 后才会生效。
+name: orange-native
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "orange-native/app/**"
+      - ".github/workflows/orange-native.yml"
+permissions:
+  contents: write
+concurrency:
+  group: orange-native
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.404"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # fetch-libmpv.ps1 实际输出到 orange-native/prototype/lib（脚本内写死），
+      # 而 app csproj 的 Content 是 ..\lib\*.dll（即 orange-native/app/lib），
+      # 这里桥接拷贝，两处都留，publish 后再兜底拷一份到 exe 同级。
+      - name: Fetch pinned LGPL libmpv and stage into app/lib
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./orange-native/prototype/fetch-libmpv.ps1
+          New-Item -ItemType Directory -Force orange-native/app/lib | Out-Null
+          Copy-Item orange-native/prototype/lib/*.dll orange-native/app/lib/ -Force
+          if (-not (Test-Path orange-native/app/lib/libmpv-2.dll)) {
+            throw 'libmpv-2.dll missing in orange-native/app/lib after fetch'
+          }
+          Get-ChildItem orange-native/app/lib | Select-Object Name,
+            @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+
+      # sidecar 运行时与正式 Tauri 版同脚本生成（只读复用，不改正式文件）：
+      # windows/python-runtime、java-runtime、java-host、ffmpeg-runtime
+      - name: Prepare sidecar runtimes
+        shell: pwsh
+        run: |
+          ./windows/scripts/prepare-python.ps1
+          ./windows/scripts/prepare-java.ps1
+          ./windows/scripts/prepare-ffmpeg.ps1
+
+      # --omit=dev：sidecar 只带 cheerio/acorn 传递依赖，electron 等
+      # devDependencies 不用下（省 CI 时间；包体积不变）。
+      - name: Install windows deps (cheerio/acorn for sidecar)
+        working-directory: windows
+        run: npm install --omit=dev --no-audit --no-fund --ignore-scripts
+
+      # prepare-sidecar.mjs 从 tauri-spike/sidecar + windows/ 组
+      # tauri-spike/sidecar-bundle（server.js、src/、assets/crypto-js.js、
+      # python/、java/、node_modules 传递依赖、四个运行时目录），
+      # 缺 node 依赖直接失败。node.exe 拷 runner 的 Node 22。
+      - name: Prepare sidecar bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node tauri-spike/scripts/prepare-sidecar.mjs
+          Copy-Item (Get-Command node).Source tauri-spike/sidecar-bundle/node.exe
+          Get-ChildItem tauri-spike/sidecar-bundle | Select-Object Name
+
+      - name: Publish native app (WinUI3 unpackaged, self-contained)
+        shell: pwsh
+        run: >
+          dotnet publish orange-native/app/OrangeNative/OrangeNative.csproj
+          -c Release -r win-x64 --self-contained true
+          -o orange-native/app/publish
+
+      # 组包：publish/ 根 = OrangeNative.exe + libmpv 等 DLL，
+      # publish/sidecar/ = 完整 sidecar bundle（含 node.exe 与运行时）。
+      # 全量校验：任一运行时缺失直接失败，不出半残包。
+      - name: Assemble publish + sidecar and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pub = 'orange-native/app/publish'
+          Copy-Item orange-native/app/lib/*.dll $pub -Force
+          if (Test-Path "$pub/sidecar") { Remove-Item "$pub/sidecar" -Recurse -Force }
+          Copy-Item -Recurse tauri-spike/sidecar-bundle "$pub/sidecar"
+          $required = @(
+            "$pub/OrangeNative.exe",
+            "$pub/libmpv-2.dll",
+            "$pub/sidecar/node.exe",
+            "$pub/sidecar/server.js",
+            "$pub/sidecar/src/core.js",
+            "$pub/sidecar/assets/crypto-js.js",
+            "$pub/sidecar/node_modules/cheerio/package.json",
+            "$pub/sidecar/python-runtime/python.exe",
+            "$pub/sidecar/java-runtime/bin/java.exe",
+            "$pub/sidecar/java-host/host.jar",
+            "$pub/sidecar/ffmpeg-runtime/ffmpeg.exe"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "missing packaged file: $f" }
+          }
+          $size = (Get-ChildItem $pub -Recurse -File |
+            Measure-Object Length -Sum).Sum
+          Write-Host ("publish size: {0:N1} MB" -f ($size / 1MB))
+
+      # 包瘦身：只删运行时用不到的文件，删完复查必需文件，下一步冒烟
+      # 再真启动 sidecar 验证。不动：libmpv、node.exe、ffmpeg.exe、
+      # python312.zip（蜘蛛任意 import 标准库）、java-runtime 的
+      # lib/modules 与 cacerts、java-host/deps、WebView2（Sniffer 在用）、
+      # 各 LICENSE。不做 UPX 压 exe/dll（杀软误报+启动风险）。
+      - name: Slim publish (prune unused files)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pub = 'orange-native/app/publish'
+          $before = (Get-ChildItem $pub -Recurse -File |
+            Measure-Object Length -Sum).Sum
+          function Remove-IfExists($p) {
+            if (Test-Path $p) {
+              $sz = (Get-ChildItem $p -Recurse -File -ErrorAction SilentlyContinue |
+                Measure-Object Length -Sum).Sum
+              Remove-Item $p -Recurse -Force
+              Write-Host ("pruned {0} ({1:N1} MB)" -f $p, ($sz / 1MB))
+            }
+          }
+          # 1) 调试符号全包清（csproj Release 已关 pdb，这里兜底第三方）
+          Get-ChildItem $pub -Recurse -Filter '*.pdb' |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+          # publish 根的 XML 文档注释（只清根目录，不碰 sidecar 数据文件）
+          Get-ChildItem $pub -File -Filter '*.xml' |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+          # 2) 无用语言资源目录：界面中文硬编码，只留 en-US 与中文。
+          #    只匹配语言代码命名的目录（如 de、fr、pt-BR），不误伤功能目录。
+          Get-ChildItem $pub -Directory | Where-Object {
+            $_.Name -match '^[a-z]{2,3}(-[A-Za-z]{2,4})?$' -and
+            $_.Name -notin @('en', 'en-US', 'zh', 'zh-Hans', 'zh-Hant',
+              'zh-CN', 'zh-TW', 'win-x64', 'runtimes', 'sidecar')
+          } | ForEach-Object { Remove-IfExists $_.FullName }
+          # 3) WinAppSDK 自带但本 App 从未引用的 AI/ML 原生库（代码无
+          #    onnx/DirectML/Windows.AI 引用，属按需 P/Invoke，不加载）。
+          #    存在才删并打日志；WebView2 在用，不在此列。
+          foreach ($dll in @('onnxruntime.dll', 'DirectML.dll')) {
+            Get-ChildItem $pub -Recurse -Filter $dll -ErrorAction SilentlyContinue |
+              ForEach-Object { Remove-IfExists $_.FullName }
+          }
+          # 4) sidecar/java 是 java-host 的重复拷贝（prepare-sidecar 两处都
+          #    带；jar-spider.js 先找 java-host，java 只是开发兜底），删重复。
+          Remove-IfExists "$pub/sidecar/java"
+          # 5) node_modules：删 source map/类型声明/文档/测试（运行时只跑
+          #    dist 的 js；保留 package.json 与 LICENSE）。
+          $nm = "$pub/sidecar/node_modules"
+          if (Test-Path $nm) {
+            Get-ChildItem $nm -Recurse -File -Include '*.map', '*.d.ts' |
+              Remove-Item -Force -ErrorAction SilentlyContinue
+            Get-ChildItem $nm -Recurse -File -Filter '*.md' |
+              Where-Object { $_.Name -notmatch '^(LICENSE|NOTICE)' } |
+              Remove-Item -Force -ErrorAction SilentlyContinue
+            Get-ChildItem $nm -Recurse -Directory |
+              Where-Object { $_.Name -in @('test', 'tests', '__tests__',
+                'docs', 'example', 'examples', '.github') } |
+              Sort-Object { $_.FullName.Length } -Descending |
+              ForEach-Object {
+                Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+              }
+          }
+          # 6) python：清字节码缓存与 site-packages 测试目录（prepare 已清
+          #    一轮，这里兜底）；pythonw.exe 无人用（sidecar 起 python.exe）。
+          foreach ($py in @("$pub/sidecar/python-runtime", "$pub/sidecar/python")) {
+            if (Test-Path $py) {
+              Get-ChildItem $py -Recurse -Directory -Filter '__pycache__' |
+                Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+              Get-ChildItem $py -Recurse -Filter '*.pyc' |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Remove-IfExists "$pub/sidecar/python-runtime/pythonw.exe"
+          $sp = "$pub/sidecar/python-runtime/Lib/site-packages"
+          if (Test-Path $sp) {
+            Get-ChildItem $sp -Recurse -Directory |
+              Where-Object { $_.Name -in @('test', 'tests') } |
+              Sort-Object { $_.FullName.Length } -Descending |
+              ForEach-Object {
+                Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+              }
+          }
+          # 7) java-runtime：jlink 已 strip-debug/compress=2 精简过，只再删
+          #    蜘蛛用不到的启动器（keytool/jrunscript，存在才删）。
+          #    不删 java.desktop（验证码/ImageIO 在用），不加
+          #    --strip-native-commands（会连 java.exe 一起去掉）。
+          foreach ($f in @('keytool.exe', 'jrunscript.exe', 'jrunscript.dll')) {
+            Remove-IfExists "$pub/sidecar/java-runtime/bin/$f"
+          }
+          # 删完复查必需文件，缺一直接失败（与组包校验同清单）
+          $required = @(
+            "$pub/OrangeNative.exe",
+            "$pub/libmpv-2.dll",
+            "$pub/sidecar/node.exe",
+            "$pub/sidecar/server.js",
+            "$pub/sidecar/src/core.js",
+            "$pub/sidecar/assets/crypto-js.js",
+            "$pub/sidecar/node_modules/cheerio/package.json",
+            "$pub/sidecar/python-runtime/python.exe",
+            "$pub/sidecar/java-runtime/bin/java.exe",
+            "$pub/sidecar/java-host/host.jar",
+            "$pub/sidecar/ffmpeg-runtime/ffmpeg.exe"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "missing after slim: $f" }
+          }
+          $after = (Get-ChildItem $pub -Recurse -File |
+            Measure-Object Length -Sum).Sum
+          Write-Host ("slim: {0:N1} MB -> {1:N1} MB (saved {2:N1} MB uncompressed)" -f
+            ($before / 1MB), ($after / 1MB), (($before - $after) / 1MB))
+          Write-Host 'largest 25 files remaining:'
+          Get-ChildItem $pub -Recurse -File |
+            Sort-Object Length -Descending | Select-Object -First 25 |
+            ForEach-Object {
+              Write-Host ("  {0:N1} MB  {1}" -f ($_.Length / 1MB),
+                $_.FullName.Substring((Resolve-Path $pub).Path.Length + 1))
+            }
+
+      # sidecar 冒烟：用包内 node.exe 真启动 server.js，端口文件 + /health
+      # 不过就构建失败。GUI 本体不在 runner 上启动（无真机显示环境），
+      # WinUI/libmpv 行为靠 Gong 真机验，不在此冒充通过。
+      - name: Smoke test packaged sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pub = (Resolve-Path 'orange-native/app/publish').Path
+          $dataDir = Join-Path $env:TEMP 'orange-native-smoke-data'
+          if (Test-Path $dataDir) { Remove-Item $dataDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $dataDir | Out-Null
+          $env:ORANGE_USER_DATA = $dataDir
+          $proc = Start-Process "$pub\sidecar\node.exe" `
+            -ArgumentList "`"$pub\sidecar\server.js`"" `
+            -WorkingDirectory "$pub\sidecar" -PassThru -WindowStyle Hidden
+          try {
+            $port = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                throw "sidecar exited early code=$($proc.ExitCode)"
+              }
+              $pf = Join-Path $dataDir 'sidecar-port.txt'
+              if (Test-Path $pf) {
+                $port = (Get-Content $pf -Raw).Trim()
+                if ($port) { break }
+              }
+            }
+            if (-not $port) { throw 'sidecar port file not created in 30s' }
+            $health = Invoke-RestMethod "http://127.0.0.1:$port/health" -TimeoutSec 5
+            if (-not $health.ok) { throw 'sidecar health not ok' }
+            Write-Host "SMOKE OK sidecar port=$port"
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Get-Process node,python,java,ffmpeg -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -like "$pub*" } |
+              Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
+      # zip 最高压缩：优先 7-Zip 标准 Deflate -mx=9（runner 预装，
+      # 比 Compress-Archive 的 Optimal 再小约 1-3%；不用 Deflate64/
+      # LZMA，保证 Windows 资源管理器能直接解压）。无 7z 时回退
+      # Compress-Archive -CompressionLevel Optimal。结构不变：
+      # zip 根 = publish 内容（OrangeNative.exe 在根）。
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path (Get-Location) 'orange-native.zip'
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
+          if (-not $sevenZip -and
+              (Test-Path 'C:\Program Files\7-Zip\7z.exe')) {
+            $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          }
+          if ($sevenZip) {
+            Push-Location orange-native/app/publish
+            try {
+              & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zip '.\*'
+              if ($LASTEXITCODE -ne 0) { throw "7z failed code=$LASTEXITCODE" }
+            } finally { Pop-Location }
+            & $sevenZip t $zip | Select-Object -Last 3
+            if ($LASTEXITCODE -ne 0) { throw '7z archive test failed' }
+          } else {
+            Write-Host '7z not found, falling back to Compress-Archive Optimal'
+            Compress-Archive -Path orange-native/app/publish/* `
+              -DestinationPath $zip -CompressionLevel Optimal -Force
+          }
+          Get-Item $zip | Select-Object Name,
+            @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+
+      - name: Publish to prerelease orange-native-test
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view orange-native-test 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create orange-native-test --prerelease `
+              --title "orange-native test" `
+              --notes "原生版一个橙子测试包（WinUI 3 + libmpv + sidecar，免安装完整解压运行 OrangeNative.exe）。非正式版，不覆盖 Tauri 正式资产。"
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          }
+          gh release upload orange-native-test orange-native.zip --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }

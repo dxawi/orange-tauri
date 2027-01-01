@@ -9,12 +9,14 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.System;
 
 namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private readonly SidecarClient _sidecar = new() { Version = "0.3.0" };
+    private const string AppVersion = "0.4.0";
+    private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
     private List<Site> _sites = new();
@@ -31,12 +33,31 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private DateTime _lastSave = DateTime.MinValue;
     private double _resumeAt;
+    private string _dataDir = "";
+    private long _playToken;
+    private DateTime _ignoreEndedUntil = DateTime.MinValue;
+    private DateTime _suppressPosterClickUntil = DateTime.MinValue;
+    private DateTime _lastPointerMove = DateTime.UtcNow;
+    private int _autoRetry;
+    private bool _loadingSettings;
+    // 本地偏好（音量/倍速/窗口/片头片尾按剧），落 native-settings.json
+    private sealed class NativeSettings
+    {
+        public double Volume { get; set; } = 100;
+        public int SpeedIndex { get; set; } = 1;
+        public int WinW { get; set; } = 1360;
+        public int WinH { get; set; } = 860;
+        public Dictionary<string, int[]> Skip { get; set; } = new(); // 剧名 -> [片头秒, 片尾秒]
+    }
+    private NativeSettings _settings = new();
+    private string _introDoneKey = "", _outroDoneKey = "";
 
     public MainWindow()
     {
         InitializeComponent();
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 860));
         Closed += OnClosed;
+        if (Content is FrameworkElement root) root.KeyDown += OnRootKeyDown;
         _tick.Tick += (_, _) => OnTick();
         _tick.Start();
         _ = BootAsync();
@@ -49,15 +70,30 @@ public sealed partial class MainWindow : Window
             var dir = Path.Combine(Environment.GetFolderPath(
                 Environment.SpecialFolder.LocalApplicationData), "OrangeNative");
             Directory.CreateDirectory(dir);
+            _dataDir = dir;
+            LoadNativeSettings();
+            AppWindow.Resize(new Windows.Graphics.SizeInt32(
+                Math.Max(900, _settings.WinW), Math.Max(560, _settings.WinH)));
             SideStatus.Text = "后台启动中…";
             await _sidecar.StartAsync(dir);
             _store = await _sidecar.GetStoreAsync();
             _configUrl = _store.ConfigUrl;
             ConfigBox.Text = _configUrl;
+            ConfigHistoryBox.ItemsSource = _store.ConfigHistory;
             _player = new MpvPlayer(Panel);
-            _player.PlaybackEnded += () => _ = PlayEpisodeAsync(_epIndex + 1);
-            _player.Error += msg => PlayerHint.Text = msg;
-            try { _player.Initialize(); }
+            _player.PlaybackEnded += () =>
+            {
+                // 片尾切集/手动切集后旧流 ended 不再连环跳一集
+                if (DateTime.UtcNow < _ignoreEndedUntil) return;
+                if (PlayerLayer.Visibility != Visibility.Visible) return;
+                _ = PlayEpisodeAsync(_epIndex + 1);
+            };
+            _player.Error += OnPlayerError;
+            _loadingSettings = true;
+            VolumeSlider.Value = _settings.Volume;
+            SpeedBox.SelectedIndex = Math.Clamp(_settings.SpeedIndex, 0, 4);
+            _loadingSettings = false;
+            try { _player.Initialize(); _player.SetVolume(_settings.Volume); }
             catch (Exception ex) { SideStatus.Text = "播放内核初始化失败：" + ex.Message; }
             _ready = true;
             if (!string.IsNullOrWhiteSpace(_configUrl))
@@ -236,14 +272,34 @@ public sealed partial class MainWindow : Window
         try
         {
             var u = await _sidecar.CheckUpdateAsync();
-            SettingsStatus.Text = $"当前 0.3.0，最新 {u.Version}（{u.LatestAt}）";
+            SettingsStatus.Text = $"当前 {AppVersion}，最新 {u.Version}（{u.LatestAt}）";
         }
         catch (Exception ex) { SettingsStatus.Text = "检查更新失败：" + ex.Message; }
     }
 
-    private void OnSearchKeyDown(object sender, KeyRoutedEventArgs e)
+    private void OnSearchQuery(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs e)
+        => OnSearch(sender, new RoutedEventArgs());
+
+    private void OnSearchSuggestion(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs e)
     {
-        if (e.Key == Windows.System.VirtualKey.Enter) OnSearch(sender, e);
+        if (e.SelectedItem is string kw) { SearchBox.Text = kw; OnSearch(sender, new RoutedEventArgs()); }
+    }
+
+    private long _suggestToken;
+    private async void OnSearchTextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs e)
+    {
+        if (e.Reason != AutoSuggestionBoxTextChangeReason.UserInput || !_ready) return;
+        string kw = sender.Text.Trim();
+        long token = ++_suggestToken;
+        if (kw.Length == 0) { sender.ItemsSource = null; return; }
+        await Task.Delay(300);
+        if (token != _suggestToken) return;
+        try
+        {
+            var list = await _sidecar.SuggestAsync(kw);
+            if (token == _suggestToken) sender.ItemsSource = list;
+        }
+        catch { /* 联想拉不到不打扰 */ }
     }
 
     private async void OnSearch(object sender, RoutedEventArgs e)
@@ -271,7 +327,33 @@ public sealed partial class MainWindow : Window
 
     private void OnPosterClick(object sender, ItemClickEventArgs e)
     {
+        if (DateTime.UtcNow < _suppressPosterClickUntil) return; // 长按搜索后松手不进详情
         if (e.ClickedItem is Vod v) _ = OpenDetailAsync(v);
+    }
+
+    // 长按/右键海报：多站搜索同名（Gong 2027-01-01 要求）
+    private void OnPosterHolding(object sender, HoldingRoutedEventArgs e)
+    {
+        if (e.HoldingState != Microsoft.UI.Input.HoldingState.Started) return;
+        e.Handled = true;
+        LongPressSearch(sender);
+    }
+
+    private void OnPosterRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        LongPressSearch(sender);
+    }
+
+    private void LongPressSearch(object sender)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is Vod v &&
+            !string.IsNullOrWhiteSpace(v.Name))
+        {
+            _suppressPosterClickUntil = DateTime.UtcNow.AddMilliseconds(800);
+            SearchBox.Text = v.Name;
+            OnSearch(this, new RoutedEventArgs());
+        }
     }
 
     private async Task OpenDetailAsync(Vod v)
@@ -319,7 +401,21 @@ public sealed partial class MainWindow : Window
                 b.Click += (_, _) => SelectFlag(idx);
                 FlagBar.Children.Add(b);
             }
-            if (d.PlaySources.Count > 0) SelectFlag(0);
+            if (d.PlaySources.Count > 0)
+            {
+                // 回到上次看的线路（历史里记的 sourceName）
+                var hist = _store.History.FirstOrDefault(h =>
+                    h.SiteKey == siteKey && h.Id == d.Id);
+                string lastFlag = hist != null ? ExtStr(hist, "sourceName") : "";
+                int idx = d.PlaySources.FindIndex(x => x.Flag == lastFlag);
+                SelectFlag(idx >= 0 ? idx : 0);
+                if (hist != null)
+                {
+                    int ep = (int)ExtNum(hist, "epIndex");
+                    var eps = d.PlaySources[_flagIndex].Episodes;
+                    if (ep >= 0 && ep < eps.Count) EpisodeGrid.SelectedIndex = ep;
+                }
+            }
             else DetailMeta.Text += "（无播放源）";
         }
         catch (Exception ex) { DetailMeta.Text = "详情加载失败：" + ex.Message; }
@@ -372,6 +468,7 @@ public sealed partial class MainWindow : Window
     {
         if (_detailVod == null || e.ClickedItem is not Episode ep) return;
         _epIndex = _detailVod.PlaySources[_flagIndex].Episodes.IndexOf(ep);
+        _autoRetry = 0;
         _ = PlayEpisodeAsync(_epIndex);
     }
 
@@ -381,6 +478,10 @@ public sealed partial class MainWindow : Window
         var src = _detailVod.PlaySources.ElementAtOrDefault(_flagIndex);
         if (src == null || epIndex < 0 || epIndex >= src.Episodes.Count) return;
         _epIndex = epIndex;
+        long token = ++_playToken;
+        _ignoreEndedUntil = DateTime.UtcNow.AddSeconds(2);
+        EpisodeGrid.SelectedIndex = epIndex;
+        RefreshSkipLabels();
         var ep = src.Episodes[epIndex];
         PlayerLayer.Visibility = Visibility.Visible;
         PlayerTitle.Text = $"{_detailVod.Name} · {src.Flag} · {ep.Name}";
@@ -394,10 +495,24 @@ public sealed partial class MainWindow : Window
         try
         {
             var r = await _sidecar.PlayAsync(_detailSiteKey, src.Flag, ep.Id);
+            if (token != _playToken) return;
             if (r.Parse == 1)
             {
-                PlayerHint.Text = "该源需解析嗅探，原生版暂不支持，换条线路试试";
-                return;
+                // 静态嗅探/解析接口没拿到直链：隐藏窗口真加载嗅探（用完销毁）
+                PlayerHint.Text = "正在嗅探播放地址…";
+                var sniffHeaders = new Dictionary<string, string>(r.Headers);
+                if (r.UserAgent.Length > 0) sniffHeaders["User-Agent"] = r.UserAgent;
+                var sniffed = await ParseSniffer.SniffAsync(
+                    RootGrid, r.RawUrl.Length > 0 ? r.RawUrl : r.Url,
+                    sniffHeaders, _dataDir);
+                if (token != _playToken) return;
+                if (sniffed == null)
+                {
+                    PlayerHint.Text = "嗅探没拿到地址，换条线路试试";
+                    return;
+                }
+                r = await _sidecar.WrapPlayUrlAsync(sniffed.Url, sniffed.Headers);
+                if (token != _playToken) return;
             }
             var headers = new Dictionary<string, string>(r.Headers);
             if (r.UserAgent.Length > 0) headers["User-Agent"] = r.UserAgent;
@@ -407,6 +522,8 @@ public sealed partial class MainWindow : Window
                 headers.Count > 0 && !r.Url.Contains("/proxy?"))
                 url = r.RawUrl;
             _player.Load(url, headers.Count > 0 ? headers : null);
+            ApplySpeed();
+            PlayerHint.Visibility = Visibility.Visible;
             PlayerHint.Text = "正在起播…";
             RecordHistory(src.Flag, ep.Name);
         }
@@ -458,7 +575,18 @@ public sealed partial class MainWindow : Window
         _seeking = false;
         TimeText.Text = $"{Fmt(pos)} / {Fmt(dur)}";
         PlayPauseBtn.Content = _player.Paused ? "播放" : "暂停";
-        if (pos > 0) PlayerHint.Visibility = Visibility.Collapsed;
+        if (_player.PausedForCache)
+        {
+            PlayerHint.Visibility = Visibility.Visible;
+            PlayerHint.Text = "缓冲中…";
+        }
+        else if (pos > 0) PlayerHint.Visibility = Visibility.Collapsed;
+        ApplySkip(pos, dur);
+        // 全屏 3 秒无鼠标移动藏控制条，动一下回来；暂停时不藏
+        bool showBars = !_fullscreen || _player.Paused ||
+            (DateTime.UtcNow - _lastPointerMove).TotalSeconds < 3;
+        PlayerTopBar.Visibility = showBars ? Visibility.Visible : Visibility.Collapsed;
+        PlayerBottomBar.Visibility = showBars ? Visibility.Visible : Visibility.Collapsed;
         PlayerStats.Text =
             $"{_player.Fps:F0}fps · {_player.MemoryMb}MB · " +
             $"{(string.IsNullOrEmpty(_player.Hwdec) ? "软解" : _player.Hwdec)} · " +
@@ -494,11 +622,30 @@ public sealed partial class MainWindow : Window
         if (dur > 0) _player.Seek(dur * e.NewValue / 1000);
     }
 
+    private static readonly double[] Speeds = { 0.75, 1, 1.25, 1.5, 2 };
+    private void ApplySpeed()
+    {
+        if (_player != null && SpeedBox.SelectedIndex >= 0)
+            _player.SetSpeed(Speeds[SpeedBox.SelectedIndex]);
+    }
     private void OnSpeedChanged(object sender, SelectionChangedEventArgs e)
     {
-        double[] speeds = { 0.75, 1, 1.25, 1.5, 2 };
-        if (_player != null && SpeedBox.SelectedIndex >= 0)
-            _player.SetSpeed(speeds[SpeedBox.SelectedIndex]);
+        ApplySpeed();
+        if (!_loadingSettings && SpeedBox.SelectedIndex >= 0)
+        {
+            _settings.SpeedIndex = SpeedBox.SelectedIndex;
+            SaveNativeSettings();
+        }
+    }
+    private void OnVolumeChanged(object sender,
+        Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        _player?.SetVolume(e.NewValue);
+        if (!_loadingSettings)
+        {
+            _settings.Volume = e.NewValue;
+            SaveNativeSettings();
+        }
     }
 
     private void OnPrevEpisode(object sender, RoutedEventArgs e) =>
@@ -531,13 +678,209 @@ public sealed partial class MainWindow : Window
     {
         _mini = !_mini;
         if (AppWindow.Presenter is OverlappedPresenter p) p.IsAlwaysOnTop = _mini;
+        PlayerStats.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         AppWindow.Resize(_mini
             ? new Windows.Graphics.SizeInt32(560, 380)
-            : new Windows.Graphics.SizeInt32(1360, 860));
+            : new Windows.Graphics.SizeInt32(
+                Math.Max(900, _settings.WinW), Math.Max(560, _settings.WinH)));
+    }
+
+
+    // ---------- 片头/片尾（与现版同行为：按剧记、每集只跳一次、右键取消） ----------
+    private string SkipShowName() => _detailVod?.Name ?? "";
+    private string EpisodeKey() =>
+        $"{_detailSiteKey}|{_detailVod?.Id}|{_flagIndex}|{_epIndex}";
+    private int SkipSec(bool intro)
+    {
+        if (_settings.Skip.TryGetValue(SkipShowName(), out var v) && v.Length >= 2)
+            return Math.Max(0, intro ? v[0] : v[1]);
+        return 0;
+    }
+    private static string FmtSkip(int sec) => $"{sec / 60}:{sec % 60:D2}";
+    private void RefreshSkipLabels()
+    {
+        SkipIntroBtn.Content = "片头·" + FmtSkip(SkipSec(true));
+        SkipOutroBtn.Content = "片尾·" + FmtSkip(SkipSec(false));
+    }
+    private void SetSkip(bool intro)
+    {
+        if (_player == null || SkipShowName().Length == 0) return;
+        double dur = _player.Duration, pos = _player.Position;
+        if (!intro && dur <= 0)
+        {
+            PlayerHint.Visibility = Visibility.Visible;
+            PlayerHint.Text = "还没拿到总时长，稍等再设片尾";
+            return;
+        }
+        int sec = intro ? (int)Math.Floor(pos)
+            : Math.Max(0, (int)Math.Floor(dur - pos));
+        if (!_settings.Skip.TryGetValue(SkipShowName(), out var v) || v.Length < 2)
+            v = new int[2];
+        v[intro ? 0 : 1] = sec;
+        _settings.Skip[SkipShowName()] = v;
+        SaveNativeSettings();
+        // 刚设定的本集不立刻触发；片尾位置回到片尾点之前重新武装（当集生效）
+        if (intro) _introDoneKey = EpisodeKey(); else _outroDoneKey = EpisodeKey();
+        RefreshSkipLabels();
+        PlayerHint.Visibility = Visibility.Visible;
+        PlayerHint.Text = sec > 0
+            ? $"已设{(intro ? "片头" : "片尾")} {FmtSkip(sec)}（本剧，右键取消）"
+            : $"已取消{(intro ? "片头" : "片尾")}跳过";
+    }
+    private void ClearSkip(bool intro)
+    {
+        if (_settings.Skip.TryGetValue(SkipShowName(), out var v) && v.Length >= 2)
+        {
+            v[intro ? 0 : 1] = 0;
+            SaveNativeSettings();
+        }
+        RefreshSkipLabels();
+        PlayerHint.Visibility = Visibility.Visible;
+        PlayerHint.Text = $"已取消{(intro ? "片头" : "片尾")}跳过";
+    }
+    private void OnSetSkipIntro(object sender, RoutedEventArgs e) => SetSkip(true);
+    private void OnSetSkipOutro(object sender, RoutedEventArgs e) => SetSkip(false);
+    private void OnClearSkipIntro(object sender, RightTappedRoutedEventArgs e)
+    { e.Handled = true; ClearSkip(true); }
+    private void OnClearSkipOutro(object sender, RightTappedRoutedEventArgs e)
+    { e.Handled = true; ClearSkip(false); }
+
+    private void ApplySkip(double pos, double dur)
+    {
+        if (_player == null || _player.Paused || dur <= 0 || pos <= 0) return;
+        if (SkipShowName().Length == 0) return;
+        string key = EpisodeKey();
+        int outro = SkipSec(false);
+        // 片尾当集武装：剩余明显大于设定值（留 2 秒）解除挡住
+        if (_outroDoneKey == key && outro > 0 && dur - pos > outro + 2)
+            _outroDoneKey = "";
+        int intro = SkipSec(true);
+        if (intro > 0 && pos < intro && _introDoneKey != key && _resumeAt <= 0)
+        {
+            _introDoneKey = key;
+            _player.Seek(intro);
+            PlayerHint.Visibility = Visibility.Visible;
+            PlayerHint.Text = "已跳过片头";
+            return;
+        }
+        if (outro > 0 && dur - pos > 0 && dur - pos <= outro && _outroDoneKey != key)
+        {
+            _outroDoneKey = key;
+            var eps = _detailVod?.PlaySources.ElementAtOrDefault(_flagIndex)?.Episodes;
+            if (eps == null || _epIndex >= eps.Count - 1) return; // 最后一集停住
+            PlayerHint.Visibility = Visibility.Visible;
+            PlayerHint.Text = "跳过片尾，下一集";
+            _ = PlayEpisodeAsync(_epIndex + 1);
+        }
+    }
+
+    // ---------- 播放错误自动换线（最多换 2 条，防死循环） ----------
+    private void OnPlayerError(string msg)
+    {
+        PlayerHint.Visibility = Visibility.Visible;
+        PlayerHint.Text = msg;
+        if (!msg.Contains("加载失败") || _detailVod == null) return;
+        if (PlayerLayer.Visibility != Visibility.Visible) return;
+        if (_autoRetry >= 2) return;
+        for (int i = 1; i <= _detailVod.PlaySources.Count; i++)
+        {
+            int idx = (_flagIndex + i) % _detailVod.PlaySources.Count;
+            if (idx == _flagIndex) break;
+            if (_epIndex < _detailVod.PlaySources[idx].Episodes.Count)
+            {
+                _autoRetry++;
+                PlayerHint.Text = $"这条线打不开，自动换「{_detailVod.PlaySources[idx].Flag}」…";
+                SelectFlag(idx);
+                _ = PlayEpisodeAsync(_epIndex);
+                return;
+            }
+        }
+    }
+
+    // ---------- 键盘：空格暂停、左右快退快进、上下音量、F 全屏、Esc 退出 ----------
+    private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (PlayerLayer.Visibility != Visibility.Visible || _player == null) return;
+        var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(
+            (Content as FrameworkElement)?.XamlRoot);
+        if (focused is TextBox or AutoSuggestBox or ComboBox) return;
+        switch (e.Key)
+        {
+            case VirtualKey.Space:
+                if (focused is Button) return; // 按钮空格走按钮本身
+                _player.TogglePause(); e.Handled = true; break;
+            case VirtualKey.Left:
+                _player.Seek(Math.Max(0, _player.Position - 10)); e.Handled = true; break;
+            case VirtualKey.Right:
+                _player.Seek(_player.Position + 10); e.Handled = true; break;
+            case VirtualKey.Up:
+                VolumeSlider.Value = Math.Min(100, VolumeSlider.Value + 5); e.Handled = true; break;
+            case VirtualKey.Down:
+                VolumeSlider.Value = Math.Max(0, VolumeSlider.Value - 5); e.Handled = true; break;
+            case VirtualKey.F:
+                ToggleFullscreen(); e.Handled = true; break;
+            case VirtualKey.Escape:
+                if (_fullscreen) ToggleFullscreen();
+                else OnClosePlayer(sender, new RoutedEventArgs());
+                e.Handled = true; break;
+            case VirtualKey.M:
+                VolumeSlider.Value = VolumeSlider.Value > 0 ? 0 : 100; e.Handled = true; break;
+        }
+    }
+
+    private void OnPlayerPointerMoved(object sender, PointerRoutedEventArgs e) =>
+        _lastPointerMove = DateTime.UtcNow;
+
+    // ---------- 设置层杂项 ----------
+    private void OnConfigHistoryChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ConfigHistoryBox.SelectedItem is string url && url.Length > 0)
+            ConfigBox.Text = url;
+    }
+    private async void OnClearHistory(object sender, RoutedEventArgs e)
+    {
+        _store.History.Clear();
+        try { await _sidecar.SetStoreAsync(new { history = _store.History }, "native"); } catch { }
+        SettingsStatus.Text = "历史记录已清除";
+    }
+    private async void OnClearFavorites(object sender, RoutedEventArgs e)
+    {
+        _store.Favorites.Clear();
+        try { await _sidecar.SetStoreAsync(new { favorites = _store.Favorites }, "native"); } catch { }
+        SettingsStatus.Text = "收藏已清除";
+    }
+
+    // ---------- 本地偏好落盘 ----------
+    private string SettingsFile => Path.Combine(_dataDir, "native-settings.json");
+    private void LoadNativeSettings()
+    {
+        try
+        {
+            if (File.Exists(SettingsFile))
+                _settings = JsonSerializer.Deserialize<NativeSettings>(
+                    File.ReadAllText(SettingsFile)) ?? new NativeSettings();
+        }
+        catch { _settings = new NativeSettings(); }
+    }
+    private void SaveNativeSettings()
+    {
+        if (_dataDir.Length == 0) return;
+        try { File.WriteAllText(SettingsFile, JsonSerializer.Serialize(_settings)); }
+        catch { /* 偏好写失败不打扰播放 */ }
     }
 
     private void OnClosed(object sender, WindowEventArgs e)
     {
+        try
+        {
+            if (!_mini && !_fullscreen)
+            {
+                _settings.WinW = AppWindow.Size.Width;
+                _settings.WinH = AppWindow.Size.Height;
+                SaveNativeSettings();
+            }
+        }
+        catch { }
         _tick.Stop();
         _player?.Dispose();
         _sidecar.Dispose();
