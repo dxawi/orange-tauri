@@ -1,3 +1,4 @@
+using System;
 using Microsoft.UI.Xaml;
 namespace OrangeNative.Prototype;
 public partial class App : Application
