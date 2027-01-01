@@ -84,7 +84,8 @@ public static class ParseSniffer
 
             string folder = Path.Combine(userDataDir, "webview2-sniff");
             Directory.CreateDirectory(folder);
-            var env = await CoreWebView2Environment.CreateAsync(null, folder);
+            var env = await CoreWebView2Environment.CreateWithOptionsAsync(
+                null, folder, new CoreWebView2EnvironmentOptions());
             await view.EnsureCoreWebView2Async(env);
             var core = view.CoreWebView2;
             if (core == null) return null;
