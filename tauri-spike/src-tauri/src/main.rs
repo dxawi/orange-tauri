@@ -476,6 +476,19 @@ fn fullscreen_mini(
     Ok(true)
 }
 
+/// 主窗口全屏（Gong 2027-01-01 v1.0.4 真机：DOM 全屏下顶部/底部
+/// 控制条始终不显示）。不再用 WebView2 的元素全屏（requestFullscreen
+/// 进 top layer 后条的显隐/鼠标事件在真机对不上），改壳窗口全屏 +
+/// 前端 CSS 把播放器铺满窗口，控制条回到正常 DOM 渲染层。
+#[tauri::command]
+fn set_window_fullscreen(window: WebviewWindow, on: bool) -> Result<bool, String> {
+    if on {
+        let _ = window.set_max_size::<LogicalSize<f64>>(None);
+    }
+    window.set_fullscreen(on).map_err(|e| e.to_string())?;
+    Ok(window.is_fullscreen().unwrap_or(on))
+}
+
 #[tauri::command]
 fn exit_fullscreen_mini(
     window: WebviewWindow,
@@ -1139,6 +1152,7 @@ fn main() {
             minimize_mini,
             fullscreen_mini,
             exit_fullscreen_mini,
+            set_window_fullscreen,
             drag_mini_start,
             drag_mini_move,
             drag_mini_end,

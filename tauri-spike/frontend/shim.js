@@ -164,6 +164,7 @@
   }, true);
 
   var miniFs = false; // 小窗窗口全屏中（界面切正常全屏控制，藏小窗钮）
+  var winFs = false; // 主窗口全屏中（壳窗口全屏+CSS 铺满，不用 DOM 全屏）
   var clientId = Math.random().toString(36).slice(2);
   function isMediaUrl(u) {
     return /\.(m3u8|mp4|flv|mkv|mov|webm)(\?|$)/i.test(u || '')
@@ -296,12 +297,39 @@
     // 类在就强制显、类不在且全屏中就强制藏，盖过 app 的 opacity 规则
     '.player-wrap.controls-visible .speed-bar,',
     '.player-wrap.controls-visible .bottom-bar',
-    '{opacity:1!important;pointer-events:auto!important}',
+    '{opacity:1!important;visibility:visible!important;transform:none!important;',
+    'z-index:30!important;pointer-events:auto!important}',
     '.player-wrap.controls-visible{cursor:default!important}',
-    'body.mini-fullscreen .mini-player .player-wrap:not(.controls-visible) .speed-bar,',
-    'body.mini-fullscreen .mini-player .player-wrap:not(.controls-visible) .bottom-bar',
-    '{opacity:0!important;pointer-events:none!important}',
+    'body.mini-fullscreen .mini-player .player-wrap:not(.controls-visible):not(.is-paused) .speed-bar,',
+    'body.mini-fullscreen .mini-player .player-wrap:not(.controls-visible):not(.is-paused) .bottom-bar',
+    '{opacity:0!important;visibility:hidden!important;pointer-events:none!important}',
+    'body.mini-fullscreen .mini-player .player-wrap.is-paused .speed-bar,',
+    'body.mini-fullscreen .mini-player .player-wrap.is-paused .bottom-bar',
+    '{opacity:1!important;visibility:visible!important;pointer-events:auto!important}',
     'body.mini-fullscreen .mini-player .player-wrap:not(.controls-visible){cursor:none!important}',
+    // 主窗口全屏（v1.0.5）：DOM 元素全屏在 WebView2 真机进 top layer
+    // 后顶部/底部条始终不显（v0.2.9 垫片显隐修过仍不行）。改壳窗口
+    // 全屏 + 播放器 fixed 铺满，条在正常 DOM 层，显隐只认
+    // controls-visible / is-paused，盖过 hover 常显与 :fullscreen 规则。
+    'body.window-fullscreen{overflow:hidden;background:#000}',
+    'body.window-fullscreen #playerWrap{position:fixed!important;inset:0!important;',
+    'width:100%!important;height:100%!important;aspect-ratio:auto!important;',
+    'border-radius:0!important;z-index:200!important;background:#000!important}',
+    'body.window-fullscreen #playerWrap video{width:100%!important;height:100%!important}',
+    'body.window-fullscreen .player-wrap .speed-bar,',
+    'body.window-fullscreen .player-wrap .bottom-bar{z-index:30!important}',
+    'body.window-fullscreen .player-wrap:not(.controls-visible):not(.is-paused) .speed-bar,',
+    'body.window-fullscreen .player-wrap:not(.controls-visible):not(.is-paused) .bottom-bar',
+    '{opacity:0!important;visibility:hidden!important;pointer-events:none!important}',
+    'body.window-fullscreen .player-wrap.controls-visible .speed-bar,',
+    'body.window-fullscreen .player-wrap.controls-visible .bottom-bar,',
+    'body.window-fullscreen .player-wrap.is-paused .speed-bar,',
+    'body.window-fullscreen .player-wrap.is-paused .bottom-bar',
+    '{opacity:1!important;visibility:visible!important;transform:none!important;',
+    'pointer-events:auto!important;display:flex!important}',
+    'body.window-fullscreen .player-wrap:not(.controls-visible):not(.is-paused){cursor:none!important}',
+    'body.window-fullscreen .player-wrap.controls-visible,',
+    'body.window-fullscreen .player-wrap.is-paused{cursor:default!important}',
     // 已在小窗里不再显示小窗模式钮
     'body.desktop-mini #miniModeBtn{display:none!important}',
     // ===== UI 精修（Gong 2027-01-01 授权含布局，ui-ux-pro-max/
@@ -390,13 +418,60 @@
     if (b) setTimeout(function () { b.blur(); }, 0);
   }, true);
 
-  // 小窗全屏时点正常全屏钮 = 退小窗全屏回小窗（别再叠文档全屏）
+  // 全屏入口统一拦截（捕获阶段，先于 app.js 的按钮/双击处理）：
+  // 小窗全屏时点全屏钮 = 退回小窗；普通播放走壳窗口全屏，不再走
+  // DOM requestFullscreen（真机刚进全屏有条、3 秒藏后鼠标移动/点击
+  // 唤不回，top layer 里事件与显隐对不上，v0.2.9 修显隐仍不行）。
+  function setWinFullscreen(on) {
+    return invoke('set_window_fullscreen', { on: on }).then(function (r) {
+      winFs = on && r !== false;
+      document.body.classList.toggle('window-fullscreen', winFs);
+      var btn = document.querySelector('#fullscreenBtn');
+      if (btn) btn.textContent = winFs ? '退出全屏' : '全屏';
+      if (winFs) showFsChrome();
+      else {
+        clearTimeout(fsChromeTimer);
+        var w = document.querySelector('#playerWrap');
+        if (w) w.classList.remove('controls-visible');
+      }
+      return winFs;
+    }).catch(function () {
+      // 旧壳无此命令时回退 DOM 全屏，至少能全屏
+      var wrap = document.querySelector('#playerWrap');
+      if (on && wrap && wrap.requestFullscreen) {
+        return wrap.requestFullscreen().then(function () { return true; })
+          .catch(function () { return false; });
+      }
+      if (!on && document.fullscreenElement) {
+        return document.exitFullscreen().then(function () { return false; })
+          .catch(function () { return false; });
+      }
+      return false;
+    });
+  }
+  function toggleWinFullscreen() { return setWinFullscreen(!winFs); }
   document.addEventListener('click', function (e) {
-    if (!miniFs) return;
-    if (e.target.closest && e.target.closest('#fullscreenBtn,#bbFullscreen')) {
+    if (!e.target.closest
+      || !e.target.closest('#fullscreenBtn,#bbFullscreen')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (miniFs) window.orange.exitFullscreenMini();
+    else toggleWinFullscreen();
+  }, true);
+  document.addEventListener('dblclick', function (e) {
+    if (miniFs || document.body.classList.contains('desktop-mini')) return;
+    var wrap = document.querySelector('#playerWrap');
+    if (!wrap || !wrap.contains(e.target)) return;
+    if (e.target.closest && e.target.closest('#speedBar,#fsPanel,#bottomBar')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleWinFullscreen();
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && winFs) {
       e.preventDefault();
       e.stopPropagation();
-      window.orange.exitFullscreenMini();
+      setWinFullscreen(false);
     }
   }, true);
 
@@ -410,7 +485,7 @@
   // 拦截在前，这里只显条不吞键）；Esc 退全屏走浏览器/壳原路。
   var fsChromeTimer = null;
   function inAnyFullscreen() {
-    return miniFs || Boolean(document.fullscreenElement);
+    return winFs || miniFs || Boolean(document.fullscreenElement);
   }
   function showFsChrome() {
     var wrap = document.querySelector('#playerWrap');
@@ -489,6 +564,9 @@
     // 自动进小窗全部拦下（点导航、起播后冒小窗等），只认按钮
     window.enterMiniPlayer = function (target) {
       if (!explicitMini) return Promise.resolve(false);
+      if (winFs) return setWinFullscreen(false).then(function () {
+        return origEnterMini(target);
+      });
       return origEnterMini(target);
     };
     window.showView = function (name, opts) {
@@ -498,7 +576,10 @@
         leaving = state.currentView === 'detail' && name !== 'detail'
           && !state.miniDesktop;
       } catch (e) {}
-      if (leaving) stopPlaybackLeaving();
+      if (leaving) {
+        if (winFs) setWinFullscreen(false);
+        stopPlaybackLeaving();
+      }
       var next = {};
       for (var k in opts) next[k] = opts[k];
       next.noMini = true;
