@@ -9,7 +9,7 @@
     </Grid.ColumnDefinitions>
 
     <!-- 左导航 -->
-    <StackPanel Grid.Column="0" Background="#17171D" Padding="16,20" Spacing="8">
+    <StackPanel x:Name="LeftNav" Grid.Column="0" Background="#17171D" Padding="16,20" Spacing="8">
       <TextBlock Text="🍊 一个橙子" FontSize="20" FontWeight="Bold" Foreground="White" Margin="0,0,0,16"/>
       <Button x:Name="NavHome" Content="首页" HorizontalAlignment="Stretch" Click="OnNavHome"/>
       <Button x:Name="NavFav" Content="收藏" HorizontalAlignment="Stretch" Click="OnNavFav"/>
@@ -19,7 +19,7 @@
     </StackPanel>
 
     <!-- 主区 -->
-    <Grid Grid.Column="1">
+    <Grid x:Name="MainArea" Grid.Column="1">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
@@ -101,7 +101,7 @@
             <Button Content="清除收藏" Click="OnClearFavorites"/>
           </StackPanel>
           <TextBlock x:Name="SettingsStatus" Foreground="#FFB26B" TextWrapping="Wrap"/>
-          <TextBlock Text="原生版 0.4.1 · WinUI 3 + libmpv 原生界面/播放（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+          <TextBlock Text="原生版 0.4.2 · WinUI 3 + libmpv 原生界面/播放（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                      Foreground="#9A9AA5" FontSize="12"/>
         </StackPanel>
       </Grid>
@@ -146,67 +146,62 @@
         </ScrollViewer>
       </Grid>
 
-      <!-- 播放层 -->
-      <Grid Grid.Row="0" Grid.RowSpan="3" x:Name="PlayerLayer" Background="Black" Visibility="Collapsed" PointerMoved="OnPlayerPointerMoved">
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="*"/>
-          <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <Grid Grid.Row="0" x:Name="PlayerTopBar" Padding="16,10" Background="#17171D">
+    </Grid>
+    <!-- 播放层 -->
+    <Grid Grid.Column="0" Grid.ColumnSpan="2" x:Name="PlayerLayer" Background="Black" Visibility="Collapsed" PointerMoved="OnPlayerPointerMoved">
+      <Grid Background="Black">
+        <SwapChainPanel x:Name="Panel" DoubleTapped="OnPanelDoubleTapped"/>
+        <TextBlock x:Name="PlayerHint" Text="正在起播…" Foreground="#CCFFFFFF" FontSize="15"
+                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+      </Grid>
+      <Grid x:Name="PlayerTopBar" Padding="16,10" Background="#CC17171D" VerticalAlignment="Top">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Button Grid.Column="0" Content="← 返回" Click="OnClosePlayer"/>
+        <TextBlock Grid.Column="1" x:Name="PlayerTitle" Foreground="White" FontSize="16"
+                   VerticalAlignment="Center" Margin="16,0" TextTrimming="CharacterEllipsis"/>
+        <TextBlock Grid.Column="2" x:Name="PlayerStats" Foreground="#FFB26B" FontFamily="Consolas"
+                   FontSize="12" VerticalAlignment="Center"/>
+      </Grid>
+      <StackPanel x:Name="PlayerBottomBar" Background="#CC17171D" Padding="16,8" Spacing="6" VerticalAlignment="Bottom">
+        <Slider x:Name="SeekSlider" Minimum="0" Maximum="1000" ValueChanged="OnSeekChanged"/>
+        <Grid>
           <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="*"/>
             <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <Button Grid.Column="0" Content="← 返回" Click="OnClosePlayer"/>
-          <TextBlock Grid.Column="1" x:Name="PlayerTitle" Foreground="White" FontSize="16"
-                     VerticalAlignment="Center" Margin="16,0" TextTrimming="CharacterEllipsis"/>
-          <TextBlock Grid.Column="2" x:Name="PlayerStats" Foreground="#FFB26B" FontFamily="Consolas"
-                     FontSize="12" VerticalAlignment="Center"/>
+          <Button Grid.Column="0" Content="上一集" Click="OnPrevEpisode"/>
+          <Button Grid.Column="1" x:Name="PlayPauseBtn" Content="暂停" Margin="8,0" Click="OnPlayPause"/>
+          <Button Grid.Column="2" Content="下一集" Click="OnNextEpisode"/>
+          <TextBlock Grid.Column="3" x:Name="TimeText" Text="00:00 / 00:00" Foreground="White"
+                     VerticalAlignment="Center" Margin="14,0"/>
+          <Button Grid.Column="4" x:Name="SkipIntroBtn" Content="片头·0:00" Click="OnSetSkipIntro"
+                  RightTapped="OnClearSkipIntro" ToolTipService.ToolTip="点一下按当前进度设片头（本剧），右键取消"/>
+          <Button Grid.Column="5" x:Name="SkipOutroBtn" Content="片尾·0:00" Margin="8,0,0,0" Click="OnSetSkipOutro"
+                  RightTapped="OnClearSkipOutro" ToolTipService.ToolTip="点一下按距结尾剩余设片尾（本剧），右键取消"/>
+          <ComboBox Grid.Column="7" x:Name="SpeedBox" SelectedIndex="1" SelectionChanged="OnSpeedChanged">
+            <x:String>0.75x</x:String><x:String>1x</x:String><x:String>1.25x</x:String>
+            <x:String>1.5x</x:String><x:String>2x</x:String>
+          </ComboBox>
+          <Slider Grid.Column="8" x:Name="VolumeSlider" Width="90" Minimum="0" Maximum="100" Value="100"
+                  VerticalAlignment="Center" Margin="8,0,0,0" ValueChanged="OnVolumeChanged"
+                  ToolTipService.ToolTip="音量（上下方向键）"/>
+          <Button Grid.Column="9" Content="小窗" Margin="8,0" Click="OnMini"/>
+          <Button Grid.Column="10" Content="全屏" Click="OnFullscreen"/>
         </Grid>
-        <Grid Grid.Row="1" Background="Black">
-          <SwapChainPanel x:Name="Panel" DoubleTapped="OnPanelDoubleTapped"/>
-          <TextBlock x:Name="PlayerHint" Text="正在起播…" Foreground="#CCFFFFFF" FontSize="15"
-                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
-        </Grid>
-        <StackPanel Grid.Row="2" x:Name="PlayerBottomBar" Background="#17171D" Padding="16,8" Spacing="6">
-          <Slider x:Name="SeekSlider" Minimum="0" Maximum="1000" ValueChanged="OnSeekChanged"/>
-          <Grid>
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-              <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <Button Grid.Column="0" Content="上一集" Click="OnPrevEpisode"/>
-            <Button Grid.Column="1" x:Name="PlayPauseBtn" Content="暂停" Margin="8,0" Click="OnPlayPause"/>
-            <Button Grid.Column="2" Content="下一集" Click="OnNextEpisode"/>
-            <TextBlock Grid.Column="3" x:Name="TimeText" Text="00:00 / 00:00" Foreground="White"
-                       VerticalAlignment="Center" Margin="14,0"/>
-            <Button Grid.Column="4" x:Name="SkipIntroBtn" Content="片头·0:00" Click="OnSetSkipIntro"
-                    RightTapped="OnClearSkipIntro" ToolTipService.ToolTip="点一下按当前进度设片头（本剧），右键取消"/>
-            <Button Grid.Column="5" x:Name="SkipOutroBtn" Content="片尾·0:00" Margin="8,0,0,0" Click="OnSetSkipOutro"
-                    RightTapped="OnClearSkipOutro" ToolTipService.ToolTip="点一下按距结尾剩余设片尾（本剧），右键取消"/>
-            <ComboBox Grid.Column="7" x:Name="SpeedBox" SelectedIndex="1" SelectionChanged="OnSpeedChanged">
-              <x:String>0.75x</x:String><x:String>1x</x:String><x:String>1.25x</x:String>
-              <x:String>1.5x</x:String><x:String>2x</x:String>
-            </ComboBox>
-            <Slider Grid.Column="8" x:Name="VolumeSlider" Width="90" Minimum="0" Maximum="100" Value="100"
-                    VerticalAlignment="Center" Margin="8,0,0,0" ValueChanged="OnVolumeChanged"
-                    ToolTipService.ToolTip="音量（上下方向键）"/>
-            <Button Grid.Column="9" Content="小窗" Margin="8,0" Click="OnMini"/>
-            <Button Grid.Column="10" Content="全屏" Click="OnFullscreen"/>
-          </Grid>
-        </StackPanel>
-      </Grid>
+      </StackPanel>
     </Grid>
   </Grid>
 </Window>

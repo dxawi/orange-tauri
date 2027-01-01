@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.4.1";
+    private const string AppVersion = "0.4.2";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -739,8 +739,8 @@ public sealed partial class MainWindow : Window
         _loadingEpisode = false;
         SaveProgressNow();
         _player?.Stop();
-        PlayerLayer.Visibility = Visibility.Collapsed;
         if (_fullscreen) ToggleFullscreen();
+        PlayerLayer.Visibility = Visibility.Collapsed;
         if (_mini) OnMini(sender, e);
     }
 
@@ -751,7 +751,14 @@ public sealed partial class MainWindow : Window
     private void ToggleFullscreen()
     {
         _lastPointerMove = DateTime.UtcNow;
+        if (!_fullscreen && _mini) OnMini(this, new RoutedEventArgs());
         _fullscreen = !_fullscreen;
+        // 真全屏：藏左导航与主区，播放层铺满整窗；顶/底控制条悬浮，
+        // 3 秒无鼠标移动自动藏（OnTick），动一下回来。退出恢复导航。
+        LeftNav.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        MainArea.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        PlayerTopBar.Visibility = Visibility.Visible;
+        PlayerBottomBar.Visibility = Visibility.Visible;
         AppWindow.SetPresenter(_fullscreen
             ? AppWindowPresenterKind.FullScreen
             : AppWindowPresenterKind.Overlapped);
@@ -759,6 +766,7 @@ public sealed partial class MainWindow : Window
 
     private void OnMini(object sender, RoutedEventArgs e)
     {
+        if (_fullscreen) ToggleFullscreen();
         _mini = !_mini;
         if (AppWindow.Presenter is OverlappedPresenter p) p.IsAlwaysOnTop = _mini;
         PlayerStats.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
