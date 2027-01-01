@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -125,6 +124,19 @@ public static class ParseSniffer
             {
                 try
                 {
+                    // 带上站点给的 headers（防盗链页常见；UA 已走 Settings）
+                    if (headers != null)
+                        foreach (var kv in headers)
+                        {
+                            if (string.Equals(kv.Key, "User-Agent",
+                                    StringComparison.OrdinalIgnoreCase)) continue;
+                            try
+                            {
+                                args.Request.Headers.SetHeader(kv.Key,
+                                    kv.Value.Replace("\r", " ").Replace("\n", " "));
+                            }
+                            catch { /* 个别头不让改，跳过 */ }
+                        }
                     var h = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                     foreach (string name in new[] { "Referer", "Cookie", "User-Agent" })
                     {
@@ -140,21 +152,7 @@ public static class ParseSniffer
                 catch { /* 单个请求异常不拖垮嗅探 */ }
             };
 
-            // 带上站点给的 headers/UA 打开解析页（防盗链页常见）
-            var headerText = new StringBuilder();
-            if (headers != null)
-                foreach (var kv in headers)
-                {
-                    if (string.Equals(kv.Key, "User-Agent", StringComparison.OrdinalIgnoreCase)) continue;
-                    headerText.Append(kv.Key).Append(": ")
-                        .Append(kv.Value.Replace("\r", " ").Replace("\n", " ")).Append("\r\n");
-                }
-            if (headerText.Length > 0)
-            {
-                var req = env.CreateHttpRequestMessage("GET", pageUrl, headerText.ToString());
-                core.NavigateWithHttpRequestMessage(req);
-            }
-            else core.Navigate(pageUrl);
+            core.Navigate(pageUrl);
 
             var deadline = DateTime.UtcNow + Timeout;
             while (DateTime.UtcNow < deadline && !found.Task.IsCompleted)
