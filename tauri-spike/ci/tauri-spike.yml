@@ -45,7 +45,6 @@ jobs:
       - name: Prepare sidecar runtimes
         shell: pwsh
         run: |
-          ./windows/scripts/fetch-java-deps.ps1
           ./windows/scripts/prepare-python.ps1
           ./windows/scripts/prepare-java.ps1
           ./windows/scripts/prepare-ffmpeg.ps1

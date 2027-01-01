@@ -449,7 +449,8 @@ async function tmdbHome(categoryId) {
     return payload(hit.list);
   }
   try {
-    const html = await fetchText(category.url, { 'User-Agent': UA });
+    const html = await fetchText(category.url,
+      { headers: { 'User-Agent': UA }, timeoutMs: 12000 });
     const cheerio = require('cheerio');
     const $ = cheerio.load(html);
     const raw = [];
@@ -559,7 +560,12 @@ const methods = {
     }
     if (!config) {
       try {
-        const bytes = await fetchConfigBytes(trimmed);
+        // 总超时 35 秒：镜像全挂也不能让界面无限「正在加载配置」
+        const bytes = await Promise.race([
+          fetchConfigBytes(trimmed),
+          new Promise((_, reject) => setTimeout(
+            () => reject(new Error('配置下载超时（35秒），检查网络或换个配置地址')), 35000)),
+        ]);
         config = engine.loadConfigFromBytes(bytes, trimmed);
         writeConfigCache(trimmed, bytes);
       } catch (e) {
@@ -881,6 +887,14 @@ server.on('connection', (socket) => {
   socket.on('error', () => {});
 });
 server.on('clientError', (err, socket) => { try { socket.destroy(); } catch (_) {} });
+server.on('error', (e) => {
+  console.error('sidecar listen failed:', e && e.message);
+  try {
+    fs.writeFileSync(path.join(userData, 'sidecar-error.txt'),
+      'listen failed: ' + String((e && e.stack) || e));
+  } catch (_) {}
+  process.exit(1);
+});
 server.listen(0, '127.0.0.1', () => {
   proxyPort = server.address().port;
   // 端口文件通道：stdout 管道万一被吞，壳轮询这个文件也能拿到端口

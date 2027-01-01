@@ -751,11 +751,52 @@ fn spawn_sidecar(app: &AppHandle, attempt: u32) {
         *state.spawned_at.lock().unwrap() = Some(Instant::now());
         state.stderr_tail.lock().unwrap().clear();
     }
-    // 策略轮换：真机上 node 曾无声不起来（杀软拦截/stdin 管道差异都可能），
-    // 第1次常规；第2次不用 stdin 管道；第3次起再去掉 NODE_OPTIONS。
+    // 预检：先单独跑 node --version。node 本体跑不起来（杀软隔离/
+    // 缺运行库/文件损坏）立刻透传真实原因，不再盲重试五轮。
+    if attempt == 1 {
+        let mut probe = Command::new(&node);
+        probe.arg("--version").stdin(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            probe.creation_flags(0x0800_0000);
+        }
+        match probe.output() {
+            Ok(out) if out.status.success() => {
+                sidecar_log(app, &format!(
+                    "node ok {}", String::from_utf8_lossy(&out.stdout).trim()));
+            }
+            Ok(out) => {
+                let msg = format!(
+                    "node.exe 跑不起来（退出码 {}）：{}{}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim(),
+                    String::from_utf8_lossy(&out.stdout).trim());
+                sidecar_log(app, &msg);
+                let state = app.state::<Sidecar>();
+                *state.error.lock().unwrap() =
+                    Some(format!("{msg}。多半是杀软拦截或隔离了 node.exe，把安装目录加白名单再试"));
+                state.gave_up.store(true, Ordering::SeqCst);
+                return;
+            }
+            Err(e) => {
+                let msg = format!("node.exe 启动被系统拒绝：{e}（{}）", node.display());
+                sidecar_log(app, &msg);
+                let state = app.state::<Sidecar>();
+                *state.error.lock().unwrap() =
+                    Some(format!("{msg}。多半是杀软拦截，把安装目录加白名单再试"));
+                state.gave_up.store(true, Ordering::SeqCst);
+                return;
+            }
+        }
+    }
+    // 策略轮换：真机上 node 曾无声不起来，逐轮排除变量——
+    // 1 常规(stdin监听+堆上限+无窗口)；2 去 stdin 监听；
+    // 3 再去 NODE_OPTIONS 且工作目录换数据目录(安装目录可能只读)；
+    // 4 再不用 CREATE_NO_WINDOW(个别杀软对无窗口子进程更敏感)。
     let mut cmd = Command::new(&node);
     cmd.arg(bundle.join("server.js"))
-        .current_dir(&bundle)
+        .current_dir(if attempt >= 3 { &user_data } else { &bundle })
         .env("ORANGE_USER_DATA", &user_data)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -770,8 +811,10 @@ fn spawn_sidecar(app: &AppHandle, attempt: u32) {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW，不弹黑框
+        if attempt < 4 {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW，不弹黑框
+        }
     }
     sidecar_log(app, &format!("spawn attempt={attempt} {} {}", node.display(), bundle.join("server.js").display()));
     match cmd.spawn() {
@@ -835,7 +878,7 @@ fn main() {
             spawn_sidecar(app.handle(), 1);
             // 看门狗：轮询端口文件+TCP 健康检查（不只靠 stdout 一行，
             // stdout 管道被吞/缓冲时也能发现）；子进程早退或 25 秒没起来
-            // 就换策略重试，最多 5 次，失败原因（含 stderr 尾巴）透传界面。
+            // 就换策略重试，最多 4 次，失败原因（含 stderr 尾巴）透传界面。
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 let mut attempt: u32 = 1;
@@ -872,15 +915,25 @@ fn main() {
                             .map(|t| t.elapsed().as_secs()).unwrap_or(0);
                         (st, secs)
                     };
-                    let hung = exit_status.is_none() && alive_secs >= 25;
+                    let hung = exit_status.is_none() && alive_secs >= 12;
                     if exit_status.is_none() && !hung { continue; }
                     let tail = state.stderr_tail.lock().unwrap().join(" | ");
                     let reason = if hung {
-                        format!("sidecar 25秒没起来（第{attempt}次）{}", if tail.is_empty() { String::new() } else { format!("：{tail}") })
+                        format!("sidecar 12秒没起来（第{attempt}次）{}", if tail.is_empty() { String::new() } else { format!("：{tail}") })
                     } else {
                         format!("sidecar 已退出（第{attempt}次，{}）{}", exit_status.unwrap_or_default(),
                             if tail.is_empty() { "，无错误输出，可能是杀软拦截了 node.exe".to_string() } else { format!("：{tail}") })
                     };
+                    let mut reason = reason;
+                    if let Ok(dir) = handle.path().app_data_dir() {
+                        if let Ok(err_text) = std::fs::read_to_string(dir.join("sidecar-error.txt")) {
+                            let tail: String = err_text.chars().rev().take(400).collect::<String>()
+                                .chars().rev().collect();
+                            if !tail.trim().is_empty() {
+                                reason = format!("{reason}；sidecar 报错：{}", tail.trim());
+                            }
+                        }
+                    }
                     sidecar_log(&handle, &reason);
                     *state.error.lock().unwrap() = Some(reason);
                     if hung {
@@ -888,7 +941,7 @@ fn main() {
                             let _ = c.kill();
                         }
                     }
-                    if attempt >= 5 {
+                    if attempt >= 4 {
                         state.gave_up.store(true, Ordering::SeqCst);
                         return;
                     }

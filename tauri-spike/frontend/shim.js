@@ -24,34 +24,64 @@
   function sidecarBase() {
     if (!basePromise) {
       basePromise = (async function () {
-        for (var i = 0; i < 400; i++) {
-          try {
-            var st = await invoke('sidecar_status');
-            if (st && st.port) return 'http://127.0.0.1:' + st.port;
-            if (st && st.gaveUp && st.error) throw new Error(st.error);
-            var port = await invoke('sidecar_port');
-            if (port) return 'http://127.0.0.1:' + port;
-          } catch (e) {
-            if (e && /sidecar-bundle|启动失败/.test(String(e.message || e))) throw e;
+        var lastErr = '';
+        // 最多等 75 秒；壳放弃重试（gaveUp）立刻把真实错误抛给界面，
+        // 不再吞掉换成通用文案（v0.2.2 真机等满 120 秒只看到通用错误）。
+        for (var i = 0; i < 250; i++) {
+          var st = null;
+          try { st = await invoke('sidecar_status'); } catch (e) {}
+          if (st && st.port) {
+            // 健康检查：端口在但服务没应答不算起来，继续等/报错
+            try {
+              var ctl = new AbortController();
+              var t = setTimeout(function () { ctl.abort(); }, 1500);
+              var hr = await fetch('http://127.0.0.1:' + st.port + '/health',
+                { signal: ctl.signal });
+              clearTimeout(t);
+              if (hr.ok) return 'http://127.0.0.1:' + st.port;
+            } catch (e) { lastErr = 'sidecar 端口已开但健康检查无应答'; }
+          }
+          if (st && st.error) lastErr = st.error;
+          if (st && st.gaveUp) {
+            throw new Error('后台服务启动失败：' + (st.error || lastErr || '未知原因')
+              + (st.stderr ? '（' + String(st.stderr).slice(-300) + '）' : ''));
           }
           await new Promise(function (r) { setTimeout(r, 300); });
         }
-        throw new Error('sidecar 未启动（等了120秒，壳还在重试或被杀软拦截）');
+        throw new Error('后台服务启动超时（等了75秒）'
+          + (lastErr ? '：' + lastErr : '，可能是杀软拦截了 node.exe'));
       })();
       basePromise.catch(function () { basePromise = null; });
     }
     return basePromise;
   }
+  // RPC 全带超时：任何一环卡住界面都要能报错，不能无限「正在加载」
+  var RPC_TIMEOUT = {
+    getStore: 20000, setStore: 20000, loadConfig: 45000, tmdbHome: 30000,
+    home: 45000, category: 45000, detail: 45000, suggest: 15000,
+    searchAll: 90000, play: 60000, wrapPlayUrl: 15000, transcode: 60000,
+    checkUpdate: 30000, downloadUpdate: 1800000, loadLive: 45000,
+  };
   function rpc(method) {
     var args = Array.prototype.slice.call(arguments, 1);
     return sidecarBase().then(function (base) {
+      var ctl = new AbortController();
+      var ms = RPC_TIMEOUT[method] || 30000;
+      var t = setTimeout(function () { ctl.abort(); }, ms);
       return fetch(base + '/rpc', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ method: method, args: args }),
-      }).then(function (r) { return r.json(); });
+        signal: ctl.signal,
+      }).then(function (r) { return r.json(); })
+        .finally(function () { clearTimeout(t); });
     }).catch(function (e) {
-      return { ok: false, error: String((e && e.message) || e) };
+      var msg = String((e && e.message) || e);
+      if (/abort/i.test(msg)) {
+        msg = '请求超时（' + method + ' 等了'
+          + Math.round((RPC_TIMEOUT[method] || 30000) / 1000) + '秒没回应）';
+      }
+      return { ok: false, error: msg };
     });
   }
 
