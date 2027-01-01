@@ -11,7 +11,11 @@
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
-    <EnableMsixTooling>false</EnableMsixTooling>
+    <!-- Must stay true even unpackaged: enables the dotnet-CLI-compatible
+         PriGen (MrtCore) that publishes resources.pri. With false, PriGen
+         falls back to the Visual Studio path and CI fails MSB4062
+         (Microsoft.Build.Packaging.Pri.Tasks.dll not found). -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
