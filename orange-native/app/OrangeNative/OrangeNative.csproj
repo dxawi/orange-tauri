@@ -47,6 +47,6 @@
     <Content Include="..\lib\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\lib\libmpv-2.dll')" />
   </ItemGroup>
   <Target Name="MakeOrangeIcon" BeforeTargets="BeforeBuild">
-    <Exec Command="python make-icon.py" WorkingDirectory="$(MSBuildProjectDirectory)" IgnoreExitCode="true" />
+    <Exec Command="python -m pip install pillow -q &amp;&amp; python make-icon.py" WorkingDirectory="$(MSBuildProjectDirectory)" IgnoreExitCode="true" />
   </Target>
 </Project>
