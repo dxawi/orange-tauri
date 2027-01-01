@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.4.4";
+    private const string AppVersion = "0.4.5";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -272,6 +272,7 @@ public sealed partial class MainWindow : Window
     {
         if (sender is not Button b) return;
         SetNavSelected(b);
+        LeavePlayerIfOpen();
         SettingsLayer.Visibility = Visibility.Collapsed;
         DetailLayer.Visibility = Visibility.Collapsed;
         string kw = b.Tag as string ?? "";
@@ -285,9 +286,16 @@ public sealed partial class MainWindow : Window
         if (_bannerVod != null) _ = OpenDetailAsync(_bannerVod);
     }
 
+    private void LeavePlayerIfOpen()
+    {
+        if (PlayerLayer.Visibility == Visibility.Visible)
+            OnClosePlayer(this, new RoutedEventArgs());
+    }
+
     private void OnNavHome(object sender, RoutedEventArgs e)
     {
         SetNavSelected(NavHome);
+        LeavePlayerIfOpen();
         SettingsLayer.Visibility = Visibility.Collapsed;
         DetailLayer.Visibility = Visibility.Collapsed;
         _ = LoadHomeAsync();
@@ -312,6 +320,7 @@ public sealed partial class MainWindow : Window
     private void OnNavFav(object sender, RoutedEventArgs e)
     {
         SetNavSelected(NavFav);
+        LeavePlayerIfOpen();
         DetailLayer.Visibility = Visibility.Collapsed;
         SettingsLayer.Visibility = Visibility.Collapsed;
         ++_navToken;
@@ -321,6 +330,7 @@ public sealed partial class MainWindow : Window
     private void OnNavHistory(object sender, RoutedEventArgs e)
     {
         SetNavSelected(NavHistory);
+        LeavePlayerIfOpen();
         DetailLayer.Visibility = Visibility.Collapsed;
         SettingsLayer.Visibility = Visibility.Collapsed;
         ++_navToken;
@@ -330,6 +340,7 @@ public sealed partial class MainWindow : Window
     private void OnNavSettings(object sender, RoutedEventArgs e)
     {
         SetNavSelected(NavSettings);
+        LeavePlayerIfOpen();
         SettingsLayer.Visibility = Visibility.Visible;
     }
 
@@ -462,6 +473,15 @@ public sealed partial class MainWindow : Window
         {
             var d = await _sidecar.DetailAsync(siteKey, v.Id) ?? v;
             if (token != _detailToken) return;
+            // 线路去重（Gong 反馈重复）：同名线路保留集数最多的一条，集去重
+            d.PlaySources = d.PlaySources
+                .GroupBy(x => (x.Flag ?? "").Trim())
+                .Select(g => g.OrderByDescending(x => x.Episodes.Count).First())
+                .ToList();
+            foreach (var ps in d.PlaySources)
+                ps.Episodes = ps.Episodes
+                    .GroupBy(e => (e.Name ?? "") + "|" + (e.Id ?? ""))
+                    .Select(g => g.First()).ToList();
             d.SiteKey = siteKey;
             d.SiteName = v.SiteName;
             _detailVod = d;
@@ -813,6 +833,8 @@ public sealed partial class MainWindow : Window
         if (_fullscreen) ToggleFullscreen();
         _mini = !_mini;
         if (AppWindow.Presenter is OverlappedPresenter p) p.IsAlwaysOnTop = _mini;
+        // 小窗按预览播放页紧凑版：无左导航无顶栏，只画面+底部控制
+        PlayerTopBar.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         PlayerStats.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         var miniVis = _mini ? Visibility.Collapsed : Visibility.Visible;
         SkipIntroBtn.Visibility = miniVis;
@@ -820,7 +842,7 @@ public sealed partial class MainWindow : Window
         SpeedBox.Visibility = miniVis;
         VolumeSlider.Visibility = miniVis;
         AppWindow.Resize(_mini
-            ? new Windows.Graphics.SizeInt32(560, 380)
+            ? new Windows.Graphics.SizeInt32(520, 340)
             : new Windows.Graphics.SizeInt32(
                 Math.Max(900, _settings.WinW), Math.Max(560, _settings.WinH)));
     }

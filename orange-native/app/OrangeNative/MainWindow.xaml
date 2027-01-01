@@ -154,7 +154,7 @@
             <Button Content="清除收藏" Click="OnClearFavorites"/>
           </StackPanel>
           <TextBlock x:Name="SettingsStatus" Foreground="#FFB26B" TextWrapping="Wrap"/>
-          <TextBlock Text="原生版 0.4.4 · WinUI 3 + libmpv 原生界面/播放（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+          <TextBlock Text="原生版 0.4.5 · WinUI 3 + libmpv 原生界面/播放（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                      Foreground="#9A9AA5" FontSize="12"/>
         </StackPanel>
       </Grid>
