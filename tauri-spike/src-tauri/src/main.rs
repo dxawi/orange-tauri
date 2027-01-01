@@ -721,8 +721,23 @@ fn find_bundle(app: &AppHandle) -> Option<PathBuf> {
         .find(|p| p.join("server.js").exists())
 }
 
+/// Tauri resource_dir 在 Windows 返回 \\?\C:\... verbatim 路径。
+/// Node 解析入口脚本时对这种路径逐段 realpath，第一段 'C:' 做
+/// lstat 直接 EISDIR 退出（真机 v0.2.3 实测）。传给 node 的路径
+/// 一律剥掉 \\?\ 前缀（UNC 的 \\?\UNC\ 还原成 \\）。
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        p
+    }
+}
+
 fn spawn_sidecar(app: &AppHandle, attempt: u32) {
-    let Some(bundle) = find_bundle(app) else {
+    let Some(bundle) = find_bundle(app).map(strip_verbatim) else {
         let msg = "未找到 sidecar-bundle：免安装版要先把压缩包完整解压再运行，不能在压缩包里直接双击；或改用安装包".to_string();
         sidecar_log(app, &msg);
         let state = app.state::<Sidecar>();
@@ -737,10 +752,11 @@ fn spawn_sidecar(app: &AppHandle, attempt: u32) {
     } else {
         PathBuf::from("node")
     };
-    let user_data = app
-        .path()
-        .app_data_dir()
-        .unwrap_or_else(|_| bundle.join(".orange-data"));
+    let user_data = strip_verbatim(
+        app.path()
+            .app_data_dir()
+            .unwrap_or_else(|_| bundle.join(".orange-data")),
+    );
     let _ = std::fs::create_dir_all(&user_data);
 
     // 清掉旧端口文件，避免读到上次运行的残留端口
