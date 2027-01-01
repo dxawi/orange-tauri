@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.5.3";
+    private const string AppVersion = "0.5.4";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -64,22 +64,26 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         try
         {
+            // 原版一排顶栏：标题栏融入通栏米白顶栏，窗口按钮同排右侧，
+            // 不再有白色系统标题栏（Gong 2027-01-02 定版截图）。
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(TopBar);
             var tb = AppWindow.TitleBar;
-            var bg = Windows.UI.Color.FromArgb(255, 11, 11, 15);
-            var fg = Windows.UI.Color.FromArgb(255, 232, 232, 238);
-            tb.BackgroundColor = bg; tb.ForegroundColor = fg;
-            tb.InactiveBackgroundColor = bg;
-            tb.InactiveForegroundColor = Windows.UI.Color.FromArgb(255, 138, 138, 150);
-            tb.ButtonBackgroundColor = bg; tb.ButtonForegroundColor = fg;
-            tb.ButtonInactiveBackgroundColor = bg;
-            tb.ButtonInactiveForegroundColor = Windows.UI.Color.FromArgb(255, 138, 138, 150);
-            tb.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 42, 26, 12);
-            tb.ButtonHoverForegroundColor = Windows.UI.Color.FromArgb(255, 255, 178, 107);
-            tb.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 255, 122, 26);
-            tb.ButtonPressedForegroundColor = Windows.UI.Color.FromArgb(255, 255, 255, 255);
+            var clear = Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            var fg = Windows.UI.Color.FromArgb(255, 60, 66, 74);
+            tb.BackgroundColor = clear; tb.ForegroundColor = fg;
+            tb.InactiveBackgroundColor = clear;
+            tb.InactiveForegroundColor = Windows.UI.Color.FromArgb(255, 163, 167, 173);
+            tb.ButtonBackgroundColor = clear; tb.ButtonForegroundColor = fg;
+            tb.ButtonInactiveBackgroundColor = clear;
+            tb.ButtonInactiveForegroundColor = Windows.UI.Color.FromArgb(255, 163, 167, 173);
+            tb.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 237, 232, 222);
+            tb.ButtonHoverForegroundColor = Windows.UI.Color.FromArgb(255, 194, 65, 12);
+            tb.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 255, 237, 213);
+            tb.ButtonPressedForegroundColor = Windows.UI.Color.FromArgb(255, 194, 65, 12);
         }
         catch { }
-        SetNavSelected(NavHome); // 主页初始橙色高亮
+        SetNavSelected(NavHome); // 首页初始橙底白字
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 860));
         Closed += OnClosed;
         if (Content is FrameworkElement root) root.KeyDown += OnRootKeyDown;
@@ -215,7 +219,7 @@ public sealed partial class MainWindow : Window
             CategoryBar.Children.Clear();
             foreach (var c in _categories)
             {
-                var b = new Button { Content = c.Name, Tag = c, Style = (Style)RootGrid.Resources["ChipBtn"] };
+                var b = new Button { Content = c.Name, Tag = c, Style = (Style)RootGrid.Resources["CatBtn"] };
                 b.Click += async (_, _) => await LoadCategoryAsync(c, 1);
                 CategoryBar.Children.Add(b);
             }
@@ -245,12 +249,15 @@ public sealed partial class MainWindow : Window
         foreach (var child in CategoryBar.Children.OfType<Button>())
         {
             bool on = child.Tag is Category cc && cc.Id == c.Id;
-            child.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
-                ? Windows.UI.Color.FromArgb(255, 58, 36, 16)
-                : Windows.UI.Color.FromArgb(255, 28, 28, 36));
+            // 原版分类页签：选中深橙字 + 橙下划线，未选中灰字无底
+            child.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                Windows.UI.Color.FromArgb(0, 0, 0, 0));
+            child.BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
+                ? Windows.UI.Color.FromArgb(255, 249, 115, 22)
+                : Windows.UI.Color.FromArgb(0, 0, 0, 0));
             child.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
-                ? Windows.UI.Color.FromArgb(255, 255, 122, 26)
-                : Windows.UI.Color.FromArgb(255, 232, 232, 238));
+                ? Windows.UI.Color.FromArgb(255, 194, 65, 12)
+                : Windows.UI.Color.FromArgb(255, 60, 66, 74));
             child.FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
                                   : Microsoft.UI.Text.FontWeights.Normal;
         }
@@ -281,7 +288,7 @@ public sealed partial class MainWindow : Window
         if (_category != null) await LoadCategoryAsync(_category, _page + 1);
     }
 
-    // 预览图定版：左导航选中橙字深棕底，其余灰白
+    // 原版定版：顶栏导航选中橙底白字药丸，其余透明底墨字
     private void SetNavSelected(Button sel)
     {
         foreach (var b in new[] { NavHome, NavFav, NavHistory, NavSettings })
@@ -289,12 +296,12 @@ public sealed partial class MainWindow : Window
             bool on = b == sel;
             b.Background = on
                 ? new Microsoft.UI.Xaml.Media.SolidColorBrush(
-                    Windows.UI.Color.FromArgb(255, 58, 36, 16))
+                    Windows.UI.Color.FromArgb(255, 249, 115, 22))
                 : new Microsoft.UI.Xaml.Media.SolidColorBrush(
                     Windows.UI.Color.FromArgb(0, 0, 0, 0));
             b.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
-                ? Windows.UI.Color.FromArgb(255, 255, 122, 26)
-                : Windows.UI.Color.FromArgb(255, 216, 216, 224));
+                ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
+                : Windows.UI.Color.FromArgb(255, 43, 43, 46));
             b.FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
                               : Microsoft.UI.Text.FontWeights.Normal;
         }
@@ -580,10 +587,20 @@ public sealed partial class MainWindow : Window
         _flagIndex = idx;
         for (int i = 0; i < _flagButtons.Count; i++)
             if (_flagButtons[i] is Button b)
-                b.Background = i == idx
-                    ? new Microsoft.UI.Xaml.Media.SolidColorBrush(
-                        Windows.UI.Color.FromArgb(255, 255, 122, 26))
-                    : null;
+            {
+                bool on = i == idx;
+                b.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
+                    ? Windows.UI.Color.FromArgb(255, 255, 243, 232)
+                    : Windows.UI.Color.FromArgb(255, 255, 253, 249));
+                b.BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
+                    ? Windows.UI.Color.FromArgb(255, 245, 195, 154)
+                    : Windows.UI.Color.FromArgb(255, 232, 226, 216));
+                b.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
+                    ? Windows.UI.Color.FromArgb(255, 194, 65, 12)
+                    : Windows.UI.Color.FromArgb(255, 43, 43, 46));
+                b.FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
+                                  : Microsoft.UI.Text.FontWeights.Normal;
+            }
         _epGroup = 0;
         RenderEpisodes();
     }
@@ -617,11 +634,14 @@ public sealed partial class MainWindow : Window
                     Content = $"{from}-{to}",
                     Style = (Style)RootGrid.Resources["ChipBtn"],
                     Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(g == _epGroup
-                        ? Windows.UI.Color.FromArgb(255, 255, 122, 26)
-                        : Windows.UI.Color.FromArgb(255, 28, 28, 36)),
+                        ? Windows.UI.Color.FromArgb(255, 255, 243, 232)
+                        : Windows.UI.Color.FromArgb(255, 255, 253, 249)),
+                    BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(g == _epGroup
+                        ? Windows.UI.Color.FromArgb(255, 245, 195, 154)
+                        : Windows.UI.Color.FromArgb(255, 232, 226, 216)),
                     Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(g == _epGroup
-                        ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
-                        : Windows.UI.Color.FromArgb(255, 232, 232, 238)),
+                        ? Windows.UI.Color.FromArgb(255, 194, 65, 12)
+                        : Windows.UI.Color.FromArgb(255, 43, 43, 46)),
                 };
                 b.Click += (_, _) => { _epGroup = gg; RenderEpisodes(); };
                 double w = 96;
@@ -915,9 +935,9 @@ public sealed partial class MainWindow : Window
         _lastPointerMove = DateTime.UtcNow;
         if (!_fullscreen && _mini) OnMini(this, new RoutedEventArgs());
         _fullscreen = !_fullscreen;
-        // 真全屏：藏左导航与主区，播放层铺满整窗；顶/底控制条悬浮，
-        // 3 秒无鼠标移动自动藏（OnTick），动一下回来。退出恢复导航。
-        LeftNav.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        // 真全屏：藏顶栏与主区，播放层铺满整窗；顶/底控制条悬浮，
+        // 3 秒无鼠标移动自动藏（OnTick），动一下回来。退出恢复顶栏。
+        TopBar.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
         MainArea.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
         PlayerTopBar.Visibility = Visibility.Visible;
         PlayerBottomBar.Visibility = Visibility.Visible;
@@ -931,7 +951,7 @@ public sealed partial class MainWindow : Window
         if (_fullscreen) ToggleFullscreen();
         _mini = !_mini;
         if (AppWindow.Presenter is OverlappedPresenter p) p.IsAlwaysOnTop = _mini;
-        // 小窗按预览播放页紧凑版：无左导航无顶栏，只画面+底部控制
+        // 小窗紧凑版：无顶栏，只画面+底部控制
         PlayerTopBar.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         PlayerStats.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         var miniVis = _mini ? Visibility.Collapsed : Visibility.Visible;
