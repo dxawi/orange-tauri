@@ -1273,7 +1273,8 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         fragLoadingMaxRetryTimeout: 8000,
         manifestLoadingMaxRetry: 2,
         levelLoadingMaxRetry: 4,
-        nudgeMaxRetry: 5,
+        nudgeMaxRetry: 3, // hls.js 官方默认
+        capLevelOnFPSDrop: true, // 掉帧（画面慢半拍）自动降档，官方开关
       });
       let recoveries = 0;
       hls.loadSource(url);
@@ -1284,6 +1285,10 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         const avc = levels.findIndex((l) => /avc1|avc3/i.test(l.videoCodec || l.codecs || ''));
         const hasHevc = levels.some((l) => /hvc1|hev1/i.test(l.videoCodec || l.codecs || ''));
         if (avc >= 0 && hasHevc) hls.currentLevel = avc;
+        // WebView2 的 HEVC 靠 Windows 商店扩展、开关打不开（Electron
+        // 靠 D3D11VA 能硬解，新壳不能）：纯 HEVC 清单且本机不支持，
+        // 别硬播出有声无画，直接判黑屏走转码兜底
+        if (hasHevc && avc < 0 && !hevcSupported()) { fail('black'); return; }
         tryPlay(video);
       });
       let lastFragRecoverAt = 0;
@@ -1394,6 +1399,51 @@ function prefetchPlayResolves(sourceIndex, epIndex) {
 // 3 秒就 startLoad+降码率+弹提示，正常网络缓冲被打断成真卡、越恢复
 // 越卡。网络缓冲（没缓冲、没被暂停）hls.js 自己在拉，不干预不提示；
 // 只有解码冻住（有缓冲却不动/被系统暂停）才动手。
+let hevcProbe = null;
+function hevcSupported() {
+  if (hevcProbe !== null) return hevcProbe;
+  try {
+    hevcProbe = Boolean(window.MediaSource && (
+      MediaSource.isTypeSupported('video/mp4; codecs="hvc1.1.6.L93.B0"')
+      || MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"')));
+  } catch (_) { hevcProbe = false; }
+  return hevcProbe;
+}
+// 有声无画/画面冻住但时间在走：stall 阶梯只看 currentTime 发现不了。
+// 用 totalVideoFrames 盯帧数：时间推进、帧数 4 秒不变 = 画面死了，
+// 先转码（HEVC 多半）/恢复媒体错误，再犯就换线。
+let lastTotalFrames = -1;
+let frameFrozenSince = 0;
+let noVideoKey = '';
+let noVideoAt = 0;
+async function recoverNoVideo(video) {
+  const key = state.currentPlayKey || '';
+  const at = Math.max(0, Math.floor(video.currentTime || 0));
+  if (noVideoKey === key && Date.now() - noVideoAt < 60000) {
+    // 转码/恢复过还无画：换线，别原地循环
+    stallHint('画面出不来，自动换线续播…');
+    recoverStall(video, 5).catch(() => {});
+    return;
+  }
+  noVideoKey = key; noVideoAt = Date.now();
+  const stream = state.currentStream;
+  if (stream && stream.url && !stream.url.includes('/transcode/')
+    && /^https?:\/\/(127\.0\.0\.1|localhost)/.test(stream.url)
+    && window.orange.transcode) {
+    stallHint('有声无画，转码播放中…');
+    try {
+      const data = unwrap(await window.orange.transcode(stream.url, 'black'));
+      state.transcodePlayKey = key;
+      await attachPlayer(video, data.url, 'hls', false, true, true, at);
+      return;
+    } catch (_) { /* 转码失败走媒体恢复 */ }
+  }
+  stallHint('画面卡住了，正在恢复…');
+  if (typeof hls !== 'undefined' && hls) {
+    try { hls.recoverMediaError(); } catch (_) {}
+  }
+  tryPlay(video);
+}
 let wantPlaying = false;
 let stallSince = 0;
 let stallStage = 0;
@@ -1507,7 +1557,8 @@ setInterval(() => {
     || state.epIndex < 0 || !wantPlaying
     || state.activePlayKey !== state.currentPlayKey) {
     stallSince = 0; stallStage = 0; stallLastTime = -1;
-    stallAnchorTime = -1; stallRepeat = 0; return;
+    stallAnchorTime = -1; stallRepeat = 0;
+    lastTotalFrames = -1; frameFrozenSince = 0; return;
   }
   if (video.seeking) {
     // 用户自己拉进度：新位置重新算，不带旧锚点
@@ -1520,6 +1571,23 @@ setInterval(() => {
   const advancing = stallLastTime >= 0
     && video.currentTime > stallLastTime + 0.1;
   stallLastTime = video.currentTime;
+  // 帧冻结检测：时间在走、帧数不变（有声无画/慢半拍冻帧）
+  try {
+    const q = video.getVideoPlaybackQuality
+      ? video.getVideoPlaybackQuality() : null;
+    const frames = q ? q.totalVideoFrames : -1;
+    if (frames >= 0 && advancing && !video.paused && video.videoWidth > 0) {
+      if (frames === lastTotalFrames) {
+        if (!frameFrozenSince) frameFrozenSince = Date.now();
+        else if (Date.now() - frameFrozenSince > 4000) {
+          frameFrozenSince = 0;
+          recoverNoVideo(video).catch(() => {});
+          return;
+        }
+      } else frameFrozenSince = 0;
+    } else frameFrozenSince = 0;
+    if (frames >= 0) lastTotalFrames = frames;
+  } catch (_) {}
   if (advancing) {
     // 只在锚点附近蹭一两秒不算恢复：保留阶梯等级，下次冻住升级；
     // 真正推进离开锚点 5 秒以上才清零
