@@ -851,9 +851,16 @@ const methods = {
         return { version: CURRENT_VERSION, latestAt: asset.updated_at, size: asset.size };
       }
     } catch (_) { /* API 限流/连不上时走直链 HEAD 兜底 */ }
-    const res = await fetch(UPDATE_RELEASE_BASE + UPDATE_ASSET_NAMES.setup,
-      { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(`检查更新失败 HTTP ${res.status}`);
+    // HEAD 也走镜像竞速，别直连 GitHub 干等
+    const headUrls = [...PROXY_PREFIXES.map((p) => p + UPDATE_RELEASE_BASE
+      + UPDATE_ASSET_NAMES.setup),
+    UPDATE_RELEASE_BASE + UPDATE_ASSET_NAMES.setup];
+    const res = await Promise.any(headUrls.map(async (u) => {
+      const r = await fetch(u, { method: 'HEAD', redirect: 'follow',
+        signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r;
+    }));
     return {
       version: CURRENT_VERSION,
       latestAt: res.headers.get('last-modified') || '',
@@ -877,19 +884,16 @@ const methods = {
       } catch (_) { /* API 连不上退化为大小/文件头校验 */ }
       const name = UPDATE_ASSET_NAMES[kind];
       if (!name) throw new Error(`未知更新包类型：${kind}`);
-      const direct = UPDATE_RELEASE_BASE + name;
-      const fallback = UPDATE_FALLBACK_BASE + UPDATE_FALLBACK_NAMES[kind];
+      // 主仓有资产就只走主仓镜像，备用仓只在主仓没资产时用：
+      // 主备 10 通道重复测速/分段互相抢带宽，反而慢（Gong 反馈）
+      const base = meta.size ? UPDATE_RELEASE_BASE + name
+        : UPDATE_FALLBACK_BASE + UPDATE_FALLBACK_NAMES[kind];
       const candidates = [
         ...PROXY_PREFIXES.map((prefix) => ({
           name: prefix.replace('https://', '').replace(/\/$/, ''),
-          url: prefix + direct,
+          url: prefix + base,
         })),
-        { name: 'GitHub直连', url: direct },
-        ...PROXY_PREFIXES.map((prefix) => ({
-          name: prefix.replace('https://', '').replace(/\/$/, '') + '(备用)',
-          url: prefix + fallback,
-        })),
-        { name: 'GitHub直连(备用)', url: fallback },
+        { name: 'GitHub直连', url: base },
       ];
       const downloads = path.join(os.homedir(), 'Downloads');
       const result = await downloadUpdateFile(kind, downloads, meta, {

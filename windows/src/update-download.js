@@ -29,17 +29,18 @@ const PROXY_PREFIXES = [
   'https://gh-proxy.org/',
   'https://gh-proxy.com/',
   'https://ghproxy.net/',
+  'https://mirror.ghproxy.com/',
 ];
 
 const DEFAULTS = {
-  stallMs: 20000,          // 单连接多久没数据判定卡死
-  probeBytes: 1024 * 1024, // 测速每通道拉多少
-  probeMs: 6000,           // 测速最长等多久
-  concurrency: 6,          // 分段并行 worker 数
-  segmentBytes: 4 * 1024 * 1024,
+  stallMs: 15000,          // 单连接多久没数据判定卡死
+  probeBytes: 256 * 1024,  // 测速每通道拉多少（多通道并行别自抢带宽）
+  probeMs: 4000,           // 测速最长等多久
+  concurrency: 8,          // 分段并行 worker 数
+  segmentBytes: 2 * 1024 * 1024,
   minSegmentTotal: 8 * 1024 * 1024, // 小于这个不分段
-  slowGraceMs: 10000,      // 慢速判定宽限（起步慢不误杀）
-  minSpeedBps: 100 * 1024, // 宽限后均速低于此切通道
+  slowGraceMs: 6000,       // 慢速判定宽限（起步慢不误杀）
+  minSpeedBps: 256 * 1024, // 宽限后均速低于此切通道
 };
 
 function updateCandidates(kind) {
