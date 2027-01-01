@@ -22,6 +22,6 @@
     <PackageReference Include="Vortice.DXGI" Version="3.6.2" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="..\lib\libmpv-2.dll" Link="libmpv-2.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\lib\libmpv-2.dll')" />
+    <Content Include="..\lib\*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\lib\libmpv-2.dll')" />
   </ItemGroup>
 </Project>

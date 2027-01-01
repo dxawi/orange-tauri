@@ -1,32 +1,42 @@
-# 获取钉版本 LGPL libmpv（zhongfly/mpv-winbuild），校验含 D3D11 render 头文件。
-# 用法：pwsh prototype/fetch-libmpv.ps1 [-Tag 2026-12-31-26d96d4092]
-param([string]$Tag = "2026-12-31-26d96d4092")
+# 获取钉版本 LGPL libmpv：mpv 官方 v0.42.0 发布资产（x86_64 LGPL）。
+# 官方发布说明：libmpv-2.dll + import library + headers，LGPLv3（-Dgpl=false），
+# 且 0.42 新增 D3D11 render API backend。zhongfly 每日包的头文件清单未跟上
+# （缺 render_d3d11.h）且只保留 30 天，不再用。
+# 用法：pwsh prototype/fetch-libmpv.ps1 [-Version v0.42.0]
+param([string]$Version = "v0.42.0")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 $libDir = Join-Path $root "prototype/lib"
 New-Item -ItemType Directory -Force $libDir | Out-Null
 
-$api = "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/$Tag"
-$release = Invoke-RestMethod -Uri $api -Headers @{ "User-Agent" = "orange-native" }
-$asset = $release.assets | Where-Object { $_.name -match '^mpv-dev-lgpl-x86_64-.*\.7z$' } | Select-Object -First 1
-if (-not $asset) {
-    $names = ($release.assets | ForEach-Object name) -join ", "
-    throw "该版本没有 mpv-dev-lgpl 资产（LGPL 构建可能未随每日版发布）。资产列表：$names"
-}
-Write-Host "下载 $($asset.name)"
-$archive = Join-Path $libDir $asset.name
-Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
+$name = "libmpv-$Version-x86_64-w64-mingw32-lgpl.zip"
+$url = "https://github.com/mpv-player/mpv/releases/download/$Version/$name"
+Write-Host "下载 $url"
+$archive = Join-Path $libDir $name
+Invoke-WebRequest -Uri $url -OutFile $archive
 $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
 Write-Host "sha256=$hash"
-"$hash  $($asset.name)" | Set-Content (Join-Path $libDir "libmpv.sha256")
+"$hash  $name" | Set-Content (Join-Path $libDir "libmpv.sha256")
 
 $extract = Join-Path $libDir "extract"
 if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
-# GitHub windows runner 自带 7z
-& 7z x $archive "-o$extract" -y | Out-Null
-$dll = Get-ChildItem -Recurse $extract -Filter "libmpv-2.dll" | Select-Object -First 1
-if (-not $dll) { throw "包里没有 libmpv-2.dll" }
-$header = Get-ChildItem -Recurse $extract -Filter "render_d3d11.h" | Select-Object -First 1
-if (-not $header) { throw "包里没有 render_d3d11.h：此构建无 D3D11 render API（需 mpv 0.42+），原型门槛不通过，停。" }
-Copy-Item $dll.FullName (Join-Path $libDir "libmpv-2.dll") -Force
-Write-Host "libmpv-2.dll 就绪，含 render_d3d11.h"
+Expand-Archive -Path $archive -DestinationPath $extract -Force
+
+$dlls = Get-ChildItem -Recurse $extract -Filter "*.dll"
+$dll = $dlls | Where-Object { $_.Name -eq "libmpv-2.dll" } | Select-Object -First 1
+if (-not $dll) {
+    $names = (Get-ChildItem -Recurse $extract | ForEach-Object FullName) -join "`n"
+    throw "官方包里没有 libmpv-2.dll。包内容：`n$names"
+}
+# 头文件只作核查记录：C# P/Invoke 常量手写，不依赖头文件编译；
+# D3D11 后端是否编入由运行时 mpv_render_context_create(d3d11) 判定，
+# 缺头文件不再误杀构建（zhongfly 包就是这样误杀的）。
+$headers = Get-ChildItem -Recurse $extract -Filter "*.h" | ForEach-Object Name
+Write-Host "包内头文件：$($headers -join ', ')"
+if ($headers -contains "render_d3d11.h") {
+    Write-Host "含 render_d3d11.h，D3D11 render API 头文件就绪"
+} else {
+    Write-Warning "包内无 render_d3d11.h；继续，运行时校验 API>=2.6 与 d3d11 render context"
+}
+foreach ($d in $dlls) { Copy-Item $d.FullName (Join-Path $libDir $d.Name) -Force }
+Write-Host "libmpv 就绪：$(($dlls | ForEach-Object Name) -join ', ')"

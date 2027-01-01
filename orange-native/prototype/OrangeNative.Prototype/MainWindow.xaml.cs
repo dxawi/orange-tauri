@@ -50,7 +50,8 @@ public sealed partial class MainWindow : Window
     {
         // D3D11 设备（不带 SINGLETHREADED，d3d11va 硬解需要多线程保护）
         var result = D3D11.D3D11CreateDevice(null, DriverType.Hardware,
-            DeviceCreationFlags.BgraSupport, null, out _device, out _context);
+            DeviceCreationFlags.BgraSupport | DeviceCreationFlags.VideoSupport,
+            null, out _device, out _context);
         if (result.Failure || _device == null) throw new InvalidOperationException("D3D11CreateDevice: " + result);
 
         CreateSwapChain(_width, _height);
@@ -105,10 +106,13 @@ public sealed partial class MainWindow : Window
         var desc = new SwapChainDescription1
         {
             Width = (uint)Math.Max(1, w), Height = (uint)Math.Max(1, h),
-            Format = Format.B8G8R8A8_UNorm, Stereo = false,
+            // libmpv D3D11 render（libplacebo）要求：RGBA 纹理带 UAV 用途
+            // 才能作 blit_dst（FL11+），且需 ShaderInput；缺 UAV 会黑屏/渲染失败。
+            Format = Format.R8G8B8A8_UNorm, Stereo = false,
             SampleDescription = new SampleDescription(1, 0),
-            BufferUsage = Usage.RenderTargetOutput, BufferCount = 2,
-            Scaling = Scaling.Stretch, SwapEffect = SwapEffect.FlipSequential,
+            BufferUsage = Usage.RenderTargetOutput | Usage.ShaderInput | Usage.UnorderedAccess,
+            BufferCount = 2,
+            Scaling = Scaling.Stretch, SwapEffect = SwapEffect.FlipDiscard,
             AlphaMode = AlphaMode.Ignore, Flags = SwapChainFlags.None,
         };
         _swapChain = factory.CreateSwapChainForComposition(_device, desc, null);
