@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.4.9";
+    private const string AppVersion = "0.5.0";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -29,6 +29,7 @@ public sealed partial class MainWindow : Window
     private string _detailSiteKey = "";
     private int _flagIndex, _epIndex;
     private readonly List<Button> _flagButtons = new();
+    private bool _epReverse; private int _epGroup;
     private bool _mini, _fullscreen, _seeking, _ready;
     private long _searchToken;
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -561,7 +562,11 @@ public sealed partial class MainWindow : Window
                 {
                     int ep = (int)ExtNum(hist, "epIndex");
                     var eps = d.PlaySources[_flagIndex].Episodes;
-                    if (ep >= 0 && ep < eps.Count) EpisodeGrid.SelectedIndex = ep;
+                    if (ep >= 0 && ep < eps.Count)
+                    {
+                        _epGroup = (_epReverse ? eps.Count - 1 - ep : ep) / 50;
+                        RenderEpisodes();
+                    }
                 }
             }
             else DetailMeta.Text += "（无播放源）";
@@ -579,7 +584,56 @@ public sealed partial class MainWindow : Window
                     ? new Microsoft.UI.Xaml.Media.SolidColorBrush(
                         Windows.UI.Color.FromArgb(255, 255, 122, 26))
                     : null;
-        EpisodeGrid.ItemsSource = _detailVod.PlaySources[idx].Episodes;
+        _epGroup = 0;
+        RenderEpisodes();
+    }
+
+    private void OnReverseEpisodes(object sender, RoutedEventArgs e)
+    {
+        _epReverse = !_epReverse; _epGroup = 0;
+        ReverseBtn.Content = _epReverse ? "正序" : "倒序";
+        RenderEpisodes();
+    }
+
+    // 选集分组（每组50集）+倒序；分组按钮换行排，无滚动条挡字
+    private void RenderEpisodes()
+    {
+        if (_detailVod == null || _flagIndex >= _detailVod.PlaySources.Count) return;
+        var eps = _detailVod.PlaySources[_flagIndex].Episodes.ToList();
+        if (_epReverse) eps.Reverse();
+        const int size = 50;
+        int groups = (eps.Count + size - 1) / size;
+        _epGroup = Math.Clamp(_epGroup, 0, Math.Max(0, groups - 1));
+        EpisodeGroupBar.Children.Clear();
+        if (groups > 1)
+        {
+            StackPanel? row = null; double rowWidth = 0;
+            for (int g = 0; g < groups; g++)
+            {
+                int gg = g;
+                int from = g * size + 1, to = Math.Min(eps.Count, (g + 1) * size);
+                var b = new Button
+                {
+                    Content = $"{from}-{to}",
+                    Style = (Style)RootGrid.Resources["ChipBtn"],
+                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(g == _epGroup
+                        ? Windows.UI.Color.FromArgb(255, 255, 122, 26)
+                        : Windows.UI.Color.FromArgb(255, 28, 28, 36)),
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(g == _epGroup
+                        ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
+                        : Windows.UI.Color.FromArgb(255, 232, 232, 238)),
+                };
+                b.Click += (_, _) => { _epGroup = gg; RenderEpisodes(); };
+                double w = 96;
+                if (row == null || rowWidth + w > 1080)
+                {
+                    row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                    EpisodeGroupBar.Children.Add(row); rowWidth = 0;
+                }
+                row.Children.Add(b); rowWidth += w + 8;
+            }
+        }
+        EpisodeGrid.ItemsSource = eps.Skip(_epGroup * size).Take(size).ToList();
     }
 
     private void OnCloseDetail(object sender, RoutedEventArgs e) =>
@@ -643,7 +697,8 @@ public sealed partial class MainWindow : Window
         _loadingEpisode = true;
         _resumeSeekSent = false;
         _ignoreEndedUntil = DateTime.UtcNow.AddMinutes(5);
-        EpisodeGrid.SelectedIndex = epIndex;
+        if (EpisodeGrid.ItemsSource is List<Episode> shown)
+            EpisodeGrid.SelectedIndex = shown.IndexOf(src.Episodes[epIndex]);
         RefreshSkipLabels();
         var ep = src.Episodes[epIndex];
         PlayerLayer.Visibility = Visibility.Visible;
