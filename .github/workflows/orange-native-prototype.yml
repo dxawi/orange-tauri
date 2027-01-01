@@ -1,0 +1,39 @@
+name: orange-native-prototype
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "orange-native/**"
+      - ".github/workflows/orange-native-prototype.yml"
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Fetch pinned LGPL libmpv (must contain render_d3d11.h)
+        shell: pwsh
+        run: ./orange-native/prototype/fetch-libmpv.ps1
+      - name: Build prototype
+        shell: pwsh
+        run: >
+          dotnet publish orange-native/prototype/OrangeNative.Prototype/OrangeNative.Prototype.csproj
+          -c Release -r win-x64 --self-contained true
+          -o orange-native/prototype/publish
+      - name: Package
+        shell: pwsh
+        run: Compress-Archive -Path orange-native/prototype/publish/* -DestinationPath orange-native-prototype.zip -Force
+      - name: Publish to Release (artifact quota full, do not use artifact)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view orange-native-prototype 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create orange-native-prototype --prerelease --title "orange-native prototype" --notes "WinUI 3 + libmpv native prototype. Not the formal release."
+          }
+          gh release upload orange-native-prototype orange-native-prototype.zip --clobber
