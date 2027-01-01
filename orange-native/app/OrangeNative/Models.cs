@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace OrangeNative;
 
@@ -450,7 +451,33 @@ public sealed class Vod
     [JsonIgnore]
     public string Subtitle => string.Join(" · ", new[]{Year,Area,Score,SiteName}.Where(x=>!string.IsNullOrEmpty(x)));
     [JsonIgnore]
-    public string DisplayPic => !string.IsNullOrEmpty(PicProxy) ? PicProxy : Pic; // 显示必须走本机代理（防盗链头），原图直连常空白；存档剥离在写入侧
+    public string DisplayPic => NormalizePic(!string.IsNullOrEmpty(PicProxy) ? PicProxy : Pic);
+    internal static string NormalizePic(string u)
+    {
+        u = (u ?? "").Trim();
+        if (u.StartsWith("//")) return "https:" + u;
+        return u;
+    }
+    private BitmapImage? _posterImage;
+    private string _posterImageUrl = "";
+    /// <summary>海报图对象（字符串绑定 Image.Source 在 WinUI 不可靠，首页曾只剩占位）。</summary>
+    [JsonIgnore]
+    public BitmapImage? PosterImage
+    {
+        get
+        {
+            var url = DisplayPic;
+            if (string.IsNullOrEmpty(url)) return null;
+            if (_posterImage != null && _posterImageUrl == url) return _posterImage;
+            try
+            {
+                _posterImage = new BitmapImage(new Uri(url)) { DecodePixelWidth = 360 };
+                _posterImageUrl = url;
+            }
+            catch { _posterImage = null; _posterImageUrl = url; }
+            return _posterImage;
+        }
+    }
 
     /// <summary>界面横幅地址：横版代理优先，其次横版原始，再退竖海报大图。</summary>
     [JsonIgnore]

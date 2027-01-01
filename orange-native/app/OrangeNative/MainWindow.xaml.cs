@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.4.7";
+    private const string AppVersion = "0.4.8";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -220,7 +220,8 @@ public sealed partial class MainWindow : Window
             _category = null; _page = 1; _pageCount = 1;
             LoadMoreBtn.Visibility = Visibility.Collapsed;
             var list = home.List;
-            if (list.Count == 0 && _categories.Count > 0)
+            if ((list.Count == 0 || list.All(v => string.IsNullOrEmpty(v.DisplayPic)))
+                && _categories.Count > 0)
             {
                 await LoadCategoryAsync(_categories[0], 1);
                 return;
@@ -296,6 +297,19 @@ public sealed partial class MainWindow : Window
         }
     }
 
+
+    private void OnPosterImageFailed(object sender, ExceptionRoutedEventArgs e)
+    {
+        if (sender is Image img && img.DataContext is Vod v)
+        {
+            var fallback = Vod.NormalizePic(v.Pic);
+            if (!string.IsNullOrEmpty(fallback) && fallback != v.DisplayPic)
+            {
+                try { img.Source = new BitmapImage(new Uri(fallback)) { DecodePixelWidth = 360 }; }
+                catch { }
+            }
+        }
+    }
 
     private void OnBannerPlay(object sender, RoutedEventArgs e)
     {

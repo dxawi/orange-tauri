@@ -179,7 +179,7 @@
                 <Grid Width="176" Height="248" CornerRadius="14" Background="#23232C"
                       Holding="OnPosterHolding" RightTapped="OnPosterRightTapped">
                   <TextBlock Text="🍊" FontSize="44" HorizontalAlignment="Center" VerticalAlignment="Center" Foreground="#4A4A56"/>
-                  <Image Source="{Binding DisplayPic}" Stretch="UniformToFill"/>
+                  <Image Source="{Binding PosterImage}" Stretch="UniformToFill" ImageFailed="OnPosterImageFailed"/>
                   <Border Background="#CC000000" CornerRadius="6" Padding="6,2"
                           HorizontalAlignment="Right" VerticalAlignment="Top" Margin="8">
                     <TextBlock Text="{Binding Remark}" Foreground="#FFB26B" FontSize="11"/>
@@ -218,7 +218,7 @@
             <Button Content="清除收藏" Click="OnClearFavorites"/>
           </StackPanel>
           <TextBlock x:Name="SettingsStatus" Foreground="#FFB26B" TextWrapping="Wrap"/>
-          <TextBlock Text="原生版 0.4.7 · WinUI 3 + libmpv 原生界面/播放（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+          <TextBlock Text="原生版 0.4.8 · WinUI 3 + libmpv 原生界面/播放（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                      Foreground="#9A9AA5" FontSize="12"/>
         </StackPanel>
       </Grid>
