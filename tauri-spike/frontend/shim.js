@@ -332,6 +332,9 @@
     // 实心橙按钮悬停文字恒白（hero-play 原样式悬停橙字，垫片改橙底后橙底橙字看不见）
     '.hero-play,.hero-play:hover,.chip.active:hover,.ep.active:hover,',
     '.fav.on:hover,#topbar .nav.active:hover{color:#fff!important}',
+    // 播放器按钮不留焦点橙框（点全屏后按空格出现橙框，Gong 反馈）
+    '.player-wrap button:focus,.player-wrap button:focus-visible,',
+    '.bottom-bar button:focus,.speed-bar button:focus{outline:none!important;box-shadow:none!important}',
     'main{padding:22px 24px 52px}',
     '.view{max-width:1280px}',
     '.view>h2,#searchTitle{font-size:21px;margin:2px 0 16px}',
@@ -365,6 +368,12 @@
     '@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}',
   ].join('');
   document.head.appendChild(style);
+
+  // 播放器按钮点完移走焦点，空格只暂停/继续不激活按钮、不留焦点框
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('.player-wrap button');
+    if (b) setTimeout(function () { b.blur(); }, 0);
+  }, true);
 
   // 小窗全屏时点正常全屏钮 = 退小窗全屏回小窗（别再叠文档全屏）
   document.addEventListener('click', function (e) {
