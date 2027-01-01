@@ -1010,6 +1010,32 @@ if (window.requestIdleCallback) {
   setTimeout(() => loadScriptOnce('vendor/hls.min.js').catch(() => {}), 3000);
 }
 let attachSeq = 0;
+function tryPlay(video) {
+  const wasMuted = video.muted;
+  const p = video.play();
+  if (!p || !p.catch) return;
+  p.catch(() => {
+    if (!video.paused) return;
+    video.muted = true;
+    video.play().then(() => {
+      if (wasMuted || video.volume === 0) return;
+      // 出画后恢复声音；若恢复声音被策略暂停，退回静音播，
+      // 下一次任意点击/按键再恢复，绝不卡在「点一下才播」
+      setTimeout(() => {
+        video.muted = false;
+        setTimeout(() => {
+          if (video.paused && !video.ended) {
+            video.muted = true;
+            video.play().catch(() => {});
+            const unmute = () => { video.muted = false; };
+            addEventListener('pointerdown', unmute, { once: true });
+            addEventListener('keydown', unmute, { once: true });
+          }
+        }, 400);
+      }, 600);
+    }).catch(() => {});
+  });
+}
 /**
  * 挂播放器并等真正出画：resolve({ok:true}) 已播放且有画面，
  * resolve({ok:false, reason}) 失败；reason 分 timeout（网络连不上/
@@ -1040,10 +1066,13 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
       clearTimeout(timer);
       clearInterval(blackCheck);
       video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('loadeddata', onPlaying);
+      video.removeEventListener('canplay', onPlaying);
       resolve({ ok, reason: ok ? '' : reason });
     };
     const fail = (reason = 'error') => {
       if (settled) return; // 已出画成功：后面卡顿靠 hls 恢复，别再重复转码/换类型重挂
+      if (video.videoWidth > 0 && !video.paused) { finish(true); return; }
       if (seq !== attachSeq) { finish(false); return; }
       const settleTo = (promise) => {
         // 兜底结果就是本次结果，调用方别误判失败去换线抢播
@@ -1051,6 +1080,8 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         clearTimeout(timer);
         clearInterval(blackCheck);
         video.removeEventListener('playing', onPlaying);
+        video.removeEventListener('loadeddata', onPlaying);
+        video.removeEventListener('canplay', onPlaying);
         promise.then(resolve, () => resolve({ ok: false, reason }));
       };
       // 编码兜底：MKV/HEVC/AC3 等 Chromium 解不了（网盘 4K 文件，
@@ -1060,9 +1091,10 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         && /^https?:\/\/(127\.0\.0\.1|localhost)/.test(url)
         && window.orange.transcode) {
         const hint = $('#playerHint');
-        if (hint) { hint.textContent = '编码不兼容，转码播放中…'; hint.classList.remove('hidden'); }
+        if (hint) { hint.textContent = reason === 'black' ? '编码不兼容，转码播放中…' : '这条线路直接播不了，尝试转码播放…'; hint.classList.remove('hidden'); }
         settleTo((async () => {
           const data = unwrap(await window.orange.transcode(url, reason));
+          if (video.videoWidth > 0 && !video.paused) return { ok: true, reason: '' };
           state.transcodePlayKey = state.currentPlayKey || '';
           return attachPlayer(video, data.url, 'hls', false, true, true, startAt);
         })());
@@ -1084,6 +1116,8 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
       if (video.videoWidth > 0) finish(true);
     };
     video.addEventListener('playing', onPlaying);
+    video.addEventListener('loadeddata', onPlaying);
+    video.addEventListener('canplay', onPlaying);
     const isTranscode = url.includes('/transcode/');
     // 按进展判超时，不用固定一刀切：一点数据没进来（readyState/
     // 缓冲/时间全零）18 秒判超时早换线；已经有数据在进的慢线路
@@ -1091,11 +1125,17 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
     const attachStartedAt = Date.now();
     const noProgressLimit = isLive ? 10000 : isTranscode ? 60000 : 12000;
     const progressLimit = isLive ? 20000 : isTranscode ? 60000 : 35000;
-    const timer = setTimeout(() => fail('timeout'), progressLimit);
-    // 黑屏有时间：currentTime 在走但 videoWidth=0，编码（H265 等）
-    // Chromium 解不了或只有音频轨。等 4 秒确认后判失败换线，
-    // 别让用户对着黑屏看进度条走。
+    // 超时不一刀切：数据还在进（缓冲在涨/时间在走）就续期，能播的
+    // 慢线路别掐掉换线；彻底没进展才判超时。timer 只作兜底上限。
+    const timer = setTimeout(() => fail('timeout'), progressLimit * 3);
+    // 黑屏判定从严（Gong 真机：明明能播却跳过去、误报编码不支持）：
+    // 续播 seek 时 currentTime 一上来就是几百秒、画面还没出来，旧判定
+    // 4 秒就判黑屏转码/换线。真编码黑屏是声音在播、时间持续推进、
+    // readyState 已够播却始终没画面——三者齐了持续 6 秒才判。
     let blackSince = 0;
+    let lastCheckTime = -1;
+    let lastBufferedEnd = 0;
+    let lastProgressAt = Date.now();
     const blackCheck = setInterval(() => {
       if (seq !== attachSeq) { finish(false); return; }
       if (video.videoWidth > 0 && !video.paused) { finish(true); return; }
@@ -1105,16 +1145,29 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
           bufferedEnd = video.buffered.end(video.buffered.length - 1);
         }
       } catch (_) {}
-      const hasProgress = bufferedEnd > 0 || video.readyState >= 2
-        || video.currentTime > 0;
+      const timeAdvancing = lastCheckTime >= 0
+        && video.currentTime > lastCheckTime + 0.2;
+      if (bufferedEnd > lastBufferedEnd + 0.1 || timeAdvancing
+        || video.readyState >= 3) lastProgressAt = Date.now();
+      lastBufferedEnd = Math.max(lastBufferedEnd, bufferedEnd);
+      const hasProgress = bufferedEnd > 0 || video.readyState >= 2;
       if (!hasProgress && Date.now() - attachStartedAt > noProgressLimit) {
         fail('timeout');
         return;
       }
-      if (!video.paused && video.currentTime > 0.5 && video.videoWidth === 0) {
+      if (Date.now() - attachStartedAt > progressLimit
+        && Date.now() - lastProgressAt > 15000) {
+        fail('timeout');
+        return;
+      }
+      const trulyBlack = !video.paused && video.readyState >= 3
+        && timeAdvancing && video.videoWidth === 0
+        && video.currentTime > 0.5;
+      if (trulyBlack) {
         if (!blackSince) blackSince = Date.now();
-        else if (Date.now() - blackSince > 4000) fail('black');
+        else if (Date.now() - blackSince > 6000) fail('black');
       } else blackSince = 0;
+      lastCheckTime = video.currentTime;
     }, 1000);
 
     if (kind === 'hls' && window.Hls && Hls.isSupported()) {
@@ -1153,10 +1206,16 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         const avc = levels.findIndex((l) => /avc1|avc3/i.test(l.videoCodec || l.codecs || ''));
         const hasHevc = levels.some((l) => /hvc1|hev1/i.test(l.videoCodec || l.codecs || ''));
         if (avc >= 0 && hasHevc) hls.currentLevel = avc;
-        video.play().catch(() => {});
+        tryPlay(video);
       });
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (!data.fatal || seq !== attachSeq) return;
+        // 已出过画说明能播：fatal 只恢复不判失败，别把能播的跳走
+        if (video.videoWidth > 0) {
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+          else hls.startLoad();
+          return;
+        }
         if (recoveries < 3 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
           recoveries++; hls.startLoad(); return;
         }
@@ -1183,7 +1242,7 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         }, { once: true });
       }
       flvPlayer.load();
-      flvPlayer.play().catch(() => {});
+      tryPlay(video);
     } else {
       video.preload = 'auto';
       if (startAt > 0) {
@@ -1192,8 +1251,8 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         }, { once: true });
       }
       video.src = url;
-      video.onerror = () => fail('error');
-      video.play().catch(() => {});
+      video.onerror = () => { if (video.videoWidth === 0) fail('error'); };
+      tryPlay(video);
     }
   });
 }
@@ -1232,6 +1291,7 @@ function prefetchPlayResolves(sourceIndex, epIndex) {
 // 16 秒还不出画自动换一条线续播当前进度，不长时间转圈。
 let stallSince = 0;
 let lastStallSwitchAt = 0;
+let stallLastTime = -1;
 setInterval(() => {
   const video = $('#player');
   if (!video || video.paused || video.ended || !state.detail
@@ -1244,7 +1304,14 @@ setInterval(() => {
       }
     }
   } catch (_) {}
-  if (video.readyState >= 3 || ahead > 2) { stallSince = 0; return; }
+  // 时间还在推进就是在播（缓冲薄也算），不许看门狗把能播的换走
+  const advancing = stallLastTime >= 0 && video.currentTime > stallLastTime + 0.2;
+  stallLastTime = video.currentTime;
+  if (advancing || video.readyState >= 3 || ahead > 2) { stallSince = 0; return; }
+  // 近结尾卡住等 ended 自动下一集，别换线从头等
+  if (Number.isFinite(video.duration) && video.duration - video.currentTime < 20) {
+    stallSince = 0; return;
+  }
   if (!stallSince) { stallSince = Date.now(); return; }
   const waited = Date.now() - stallSince;
   if (waited > 8000 && waited <= 9000 && typeof hls !== 'undefined' && hls && hls.levels
@@ -1316,7 +1383,9 @@ async function playEpisode(sourceIndex, epIndex, triedSources = new Set(), start
     if (!attached.ok) {
       const err = new Error(attached.reason === 'timeout'
         ? '这条线路超时（网络连不上播放服务器）'
-        : '这条线路播不了（可能黑屏/编码不支持）');
+        : attached.reason === 'black'
+          ? '这条线路黑屏（编码不支持）'
+          : '这条线路播不了（地址失效或格式问题）');
       err.playReason = attached.reason;
       throw err;
     }
@@ -2616,7 +2685,25 @@ $('#player').addEventListener('timeupdate', applySkipIntroOutro);
 // 手动暂停不触发 ended，关闭/返回停播清 activePlayKey 不误触发。
 // 倍速由 attachPlayer 按 state.playbackRate 恢复，历史/进度由
 // playEpisode 的 recordHistory/saveProgress 更新到新一集。
+let endedRecoverKey = '';
+let endedRecoverAt = 0;
 $('#player').addEventListener('ended', () => {
+  const v = $('#player');
+  // ended 提前触发（流截断/时长写错）时离结尾还远：别跳下一集，
+  // 先恢复本集续播一次；真播完（近结尾）才自动下一集
+  if (Number.isFinite(v.duration) && v.duration > 60
+    && v.duration - v.currentTime > 30
+    && state.activePlayKey && state.activePlayKey === state.currentPlayKey
+    && !(endedRecoverKey === state.currentPlayKey
+      && Date.now() - endedRecoverAt < 60000)) {
+    endedRecoverKey = state.currentPlayKey;
+    endedRecoverAt = Date.now();
+    const hint = $('#playerHint');
+    if (hint) { hint.textContent = '播放中断，正在恢复…'; hint.classList.remove('hidden'); }
+    playEpisode(state.sourceIndex, state.epIndex, new Set(),
+      Math.max(0, Math.floor(v.currentTime || 0)), []);
+    return;
+  }
   const eps = state.detail?.playSources[state.sourceIndex]?.episodes || [];
   const next = AutoNext.nextEpisodeIndex({
     epIndex: state.epIndex,
