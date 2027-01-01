@@ -450,7 +450,7 @@ public sealed class Vod
     [JsonIgnore]
     public string Subtitle => string.Join(" · ", new[]{Year,Area,Score,SiteName}.Where(x=>!string.IsNullOrEmpty(x)));
     [JsonIgnore]
-    public string DisplayPic => !string.IsNullOrEmpty(PicProxy) && !PicProxy.Contains("127.0.0.1") ? PicProxy : Pic;
+    public string DisplayPic => !string.IsNullOrEmpty(PicProxy) ? PicProxy : Pic; // 显示必须走本机代理（防盗链头），原图直连常空白；存档剥离在写入侧
 
     /// <summary>界面横幅地址：横版代理优先，其次横版原始，再退竖海报大图。</summary>
     [JsonIgnore]
