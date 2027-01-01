@@ -35,7 +35,7 @@
     },
     "windows": {
       "nsis": {
-        "installMode": "currentUser",
+        "installMode": "both",
         "languages": [
           "SimpChinese",
           "English"
@@ -45,5 +45,5 @@
   },
   "identifier": "com.jianyingshi.orange.taurispike",
   "productName": "一个橙子",
-  "version": "1.0.1"
+  "version": "1.0.2"
 }
