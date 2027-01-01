@@ -926,6 +926,7 @@ fn spawn_sidecar(app: &AppHandle, attempt: u32) {
     cmd.arg(bundle.join("server.js"))
         .current_dir(if attempt >= 3 { &user_data } else { &bundle })
         .env("ORANGE_USER_DATA", &user_data)
+        .env("ORANGE_VERSION", env!("CARGO_PKG_VERSION"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if attempt < 3 {

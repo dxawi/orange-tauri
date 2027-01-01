@@ -515,20 +515,27 @@ async function tmdbHome(categoryId) {
   }
 }
 
-// ---------- 在线更新（新壳测试版：公开仓 tauri-spike-test） ----------
-// 策略：新壳未转正前更新指向公开仓测试包，不碰正式 orange-releases；
-// 转正时改这里的仓库/tag/资产名即可。下载复用正式版多通道分段逻辑
+// ---------- 在线更新（正式版：orange-releases windows-latest） ----------
+// 当前版本由壳经 ORANGE_VERSION 注入；最新版查正式仓安装包资产的
+// 日期/大小，下载失败时回退 orange-tauri 测试包资产。下载复用多通道分段逻辑
 // （测速/续传/校验），进度经事件队列推界面。
+const CURRENT_VERSION = process.env.ORANGE_VERSION || '1.0.1';
 const UPDATE_RELEASE_BASE =
+  'https://github.com/dxawi/orange-releases/releases/download/windows-latest/';
+const UPDATE_FALLBACK_BASE =
   'https://github.com/dxawi/orange-tauri/releases/download/tauri-spike-test/';
 const UPDATE_ASSET_NAMES = {
+  setup: 'orange-windows-x64-setup.exe',
+  portable: 'orange-windows-x64-portable.zip',
+};
+const UPDATE_FALLBACK_NAMES = {
   setup: 'orange-tauri-spike-setup.exe',
   portable: 'orange-tauri-spike-portable.zip',
 };
 let updateDownloading = false;
 async function fetchUpdateRelease() {
   const res = await fetch(
-    'https://api.github.com/repos/dxawi/orange-tauri/releases/tags/tauri-spike-test',
+    'https://api.github.com/repos/dxawi/orange-releases/releases/tags/windows-latest',
     { headers: { 'User-Agent': 'orange-tauri' }, signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`检查更新失败 HTTP ${res.status}`);
   return res.json();
@@ -762,12 +769,20 @@ const methods = {
     };
   },
   checkUpdate: async () => {
-    const rel = await fetchUpdateRelease();
-    const asset = updateAsset(rel, 'portable');
+    try {
+      const rel = await fetchUpdateRelease();
+      const asset = updateAsset(rel, 'setup');
+      if (asset) {
+        return { version: CURRENT_VERSION, latestAt: asset.updated_at, size: asset.size };
+      }
+    } catch (_) { /* API 限流/连不上时走直链 HEAD 兜底 */ }
+    const res = await fetch(UPDATE_RELEASE_BASE + UPDATE_ASSET_NAMES.setup,
+      { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`检查更新失败 HTTP ${res.status}`);
     return {
-      version: '1.0.0',
-      latestAt: asset ? asset.updated_at : rel.published_at,
-      size: asset ? asset.size : 0,
+      version: CURRENT_VERSION,
+      latestAt: res.headers.get('last-modified') || '',
+      size: Number(res.headers.get('content-length')) || 0,
     };
   },
   downloadUpdate: async (kind) => {
@@ -788,12 +803,18 @@ const methods = {
       const name = UPDATE_ASSET_NAMES[kind];
       if (!name) throw new Error(`未知更新包类型：${kind}`);
       const direct = UPDATE_RELEASE_BASE + name;
+      const fallback = UPDATE_FALLBACK_BASE + UPDATE_FALLBACK_NAMES[kind];
       const candidates = [
         ...PROXY_PREFIXES.map((prefix) => ({
           name: prefix.replace('https://', '').replace(/\/$/, ''),
           url: prefix + direct,
         })),
         { name: 'GitHub直连', url: direct },
+        ...PROXY_PREFIXES.map((prefix) => ({
+          name: prefix.replace('https://', '').replace(/\/$/, '') + '(备用)',
+          url: prefix + fallback,
+        })),
+        { name: 'GitHub直连(备用)', url: fallback },
       ];
       const downloads = path.join(os.homedir(), 'Downloads');
       const result = await downloadUpdateFile(kind, downloads, meta, {
