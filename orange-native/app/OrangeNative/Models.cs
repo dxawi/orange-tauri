@@ -449,7 +449,8 @@ public sealed class Vod
     /// <summary>界面海报地址：代理优先，原始兜底。</summary>
     [JsonIgnore]
     public string Subtitle => string.Join(" · ", new[]{Year,Area,Score,SiteName}.Where(x=>!string.IsNullOrEmpty(x)));
-    public string DisplayPic => !string.IsNullOrEmpty(PicProxy) ? PicProxy : Pic;
+    [JsonIgnore]
+    public string DisplayPic => !string.IsNullOrEmpty(PicProxy) && !PicProxy.Contains("127.0.0.1") ? PicProxy : Pic;
 
     /// <summary>界面横幅地址：横版代理优先，其次横版原始，再退竖海报大图。</summary>
     [JsonIgnore]

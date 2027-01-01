@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.4.0";
+    private const string AppVersion = "0.4.1";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -40,6 +40,11 @@ public sealed partial class MainWindow : Window
     private DateTime _lastPointerMove = DateTime.UtcNow;
     private int _autoRetry;
     private bool _loadingSettings;
+    private long _navToken, _detailToken;
+    private bool _suppressSiteEvent, _loadingEpisode, _resumeSeekSent;
+    private DateTime _loadStartedAt = DateTime.MinValue;
+    private long _watchdogToken = -1;
+    private double _preMuteVolume = 100;
     // 本地偏好（音量/倍速/窗口/片头片尾按剧），落 native-settings.json
     private sealed class NativeSettings
     {
@@ -84,7 +89,7 @@ public sealed partial class MainWindow : Window
             _player.PlaybackEnded += () =>
             {
                 // 片尾切集/手动切集后旧流 ended 不再连环跳一集
-                if (DateTime.UtcNow < _ignoreEndedUntil) return;
+                if (_loadingEpisode || DateTime.UtcNow < _ignoreEndedUntil) return;
                 if (PlayerLayer.Visibility != Visibility.Visible) return;
                 _ = PlayEpisodeAsync(_epIndex + 1);
             };
@@ -125,9 +130,17 @@ public sealed partial class MainWindow : Window
             return i < 0 ? 99 : i;
         }).ToList();
         SiteBox.ItemsSource = _sites.Select(s => s.Name).ToList();
+        if (cfg.ConfigHistory.Count > 0) ConfigHistoryBox.ItemsSource = cfg.ConfigHistory;
         SideStatus.Text = $"共 {_sites.Count} 个可用站" +
             (cfg.Notice.Length > 0 ? " · " + cfg.Notice : "");
-        if (_sites.Count > 0) { SiteBox.SelectedIndex = 0; }
+        if (_sites.Count > 0)
+        {
+            _suppressSiteEvent = true;
+            SiteBox.SelectedIndex = 0;
+            _suppressSiteEvent = false;
+            _site = _sites[0];
+            await LoadHomeAsync();
+        }
         else await LoadTmdbAsync();
     }
 
@@ -141,12 +154,14 @@ public sealed partial class MainWindow : Window
         catch { EmptyText.Text = "推荐加载失败，去设置里填配置地址"; }
     }
 
-    private void ShowPosters(List<Vod> list, string title)
+    private void ShowPosters(List<Vod> list, string title,
+        bool showBanner = true, bool keepScroll = false)
     {
+        LoadMoreBtn.Visibility = Visibility.Collapsed;
         SectionTitle.Text = title;
         PosterGrid.ItemsSource = list;
         EmptyText.Text = list.Count == 0 ? "这里还没有内容" : "";
-        _bannerVod = list.FirstOrDefault(v => !string.IsNullOrEmpty(v.DisplayPicSlide));
+        _bannerVod = showBanner ? list.FirstOrDefault(v => !string.IsNullOrEmpty(v.DisplayPicSlide)) : null;
         if (_bannerVod != null)
         {
             Banner.Visibility = Visibility.Visible;
@@ -156,12 +171,12 @@ public sealed partial class MainWindow : Window
             catch { Banner.Visibility = Visibility.Collapsed; }
         }
         else Banner.Visibility = Visibility.Collapsed;
-        ContentScroll.ChangeView(null, 0, null);
+        if (!keepScroll) ContentScroll.ChangeView(null, 0, null);
     }
 
     private async void OnSiteChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!_ready || SiteBox.SelectedIndex < 0 || SiteBox.SelectedIndex >= _sites.Count) return;
+        if (!_ready || _suppressSiteEvent || SiteBox.SelectedIndex < 0 || SiteBox.SelectedIndex >= _sites.Count) return;
         _site = _sites[SiteBox.SelectedIndex];
         await LoadHomeAsync();
     }
@@ -169,10 +184,13 @@ public sealed partial class MainWindow : Window
     private async Task LoadHomeAsync()
     {
         if (_site == null) return;
-        SideStatus.Text = "加载 " + _site.Name + "…";
+        var site = _site;
+        long token = ++_navToken;
+        SideStatus.Text = "加载 " + site.Name + "…";
         try
         {
-            var home = await _sidecar.HomeAsync(_site.Key);
+            var home = await _sidecar.HomeAsync(site.Key);
+            if (token != _navToken) return;
             _categories = home.Categories;
             CategoryBar.Children.Clear();
             foreach (var c in _categories)
@@ -189,9 +207,9 @@ public sealed partial class MainWindow : Window
                 await LoadCategoryAsync(_categories[0], 1);
                 return;
             }
-            foreach (var v in list) { v.SiteKey = _site.Key; v.SiteName = _site.Name; }
-            ShowPosters(list, _site.Name);
-            SideStatus.Text = _site.Name + " 已加载";
+            foreach (var v in list) { v.SiteKey = site.Key; v.SiteName = site.Name; }
+            ShowPosters(list, site.Name);
+            SideStatus.Text = site.Name + " 已加载";
         }
         catch (Exception ex) { EmptyText.Text = "加载失败：" + ex.Message; }
     }
@@ -199,20 +217,29 @@ public sealed partial class MainWindow : Window
     private async Task LoadCategoryAsync(Category c, int page)
     {
         if (_site == null) return;
+        var site = _site;
+        long token = ++_navToken;
         _category = c; _page = page;
+        LoadMoreBtn.IsEnabled = false;
         try
         {
-            var r = await _sidecar.CategoryAsync(_site.Key, c.Id, page);
-            _pageCount = Math.Max(1, r.PageCount);
-            foreach (var v in r.List) { v.SiteKey = _site.Key; v.SiteName = _site.Name; }
+            var r = await _sidecar.CategoryAsync(site.Key, c.Id, page);
+            if (token != _navToken) return;
+            _pageCount = r.PageCount;
+            foreach (var v in r.List) { v.SiteKey = site.Key; v.SiteName = site.Name; }
             if (page > 1 && PosterGrid.ItemsSource is List<Vod> old)
-                ShowPosters(old.Concat(r.List).ToList(), _site.Name + " · " + c.Name);
+                ShowPosters(old.Concat(r.List).ToList(), site.Name + " · " + c.Name,
+                    showBanner: false, keepScroll: true);
             else
-                ShowPosters(r.List, _site.Name + " · " + c.Name);
-            LoadMoreBtn.Visibility = _page < _pageCount
-                ? Visibility.Visible : Visibility.Collapsed;
+                ShowPosters(r.List, site.Name + " · " + c.Name, showBanner: false);
+            bool more = _pageCount > 0 ? _page < _pageCount : r.List.Count > 0;
+            LoadMoreBtn.Visibility = more ? Visibility.Visible : Visibility.Collapsed;
         }
-        catch (Exception ex) { EmptyText.Text = "分类加载失败：" + ex.Message; }
+        catch (Exception ex)
+        {
+            if (token == _navToken) EmptyText.Text = "分类加载失败：" + ex.Message;
+        }
+        finally { LoadMoreBtn.IsEnabled = true; }
     }
 
     private async void OnLoadMore(object sender, RoutedEventArgs e)
@@ -223,6 +250,7 @@ public sealed partial class MainWindow : Window
     private void OnNavHome(object sender, RoutedEventArgs e)
     {
         SettingsLayer.Visibility = Visibility.Collapsed;
+        DetailLayer.Visibility = Visibility.Collapsed;
         _ = LoadHomeAsync();
     }
 
@@ -242,11 +270,21 @@ public sealed partial class MainWindow : Window
         v.ExtensionData != null && v.ExtensionData.TryGetValue(key, out var e) &&
         e.ValueKind == JsonValueKind.Number && e.TryGetDouble(out var d) ? d : 0;
 
-    private void OnNavFav(object sender, RoutedEventArgs e) =>
-        ShowPosters(VisibleSaved(_store.Favorites), "收藏");
+    private void OnNavFav(object sender, RoutedEventArgs e)
+    {
+        DetailLayer.Visibility = Visibility.Collapsed;
+        SettingsLayer.Visibility = Visibility.Collapsed;
+        ++_navToken;
+        ShowPosters(VisibleSaved(_store.Favorites), "收藏", showBanner: false);
+    }
 
-    private void OnNavHistory(object sender, RoutedEventArgs e) =>
-        ShowPosters(VisibleSaved(_store.History), "历史记录");
+    private void OnNavHistory(object sender, RoutedEventArgs e)
+    {
+        DetailLayer.Visibility = Visibility.Collapsed;
+        SettingsLayer.Visibility = Visibility.Collapsed;
+        ++_navToken;
+        ShowPosters(VisibleSaved(_store.History), "历史记录", showBanner: false);
+    }
 
     private void OnNavSettings(object sender, RoutedEventArgs e) =>
         SettingsLayer.Visibility = Visibility.Visible;
@@ -315,7 +353,7 @@ public sealed partial class MainWindow : Window
             var list = new List<Vod>();
             foreach (var g in r.Groups)
                 foreach (var v in g.List) { v.SiteKey = g.SiteKey; v.SiteName = g.SiteName; list.Add(v); }
-            ShowPosters(list, $"搜索「{kw}」· {list.Count} 条");
+            ShowPosters(list, $"搜索「{kw}」· {list.Count} 条", showBanner: false);
         }
         catch (Exception ex) { EmptyText.Text = "搜索失败：" + ex.Message; }
     }
@@ -366,6 +404,7 @@ public sealed partial class MainWindow : Window
             OnSearch(this, new RoutedEventArgs());
             return;
         }
+        long token = ++_detailToken;
         _detailSiteKey = siteKey;
         DetailLayer.Visibility = Visibility.Visible;
         DetailTitle.Text = v.Name;
@@ -373,10 +412,12 @@ public sealed partial class MainWindow : Window
         DetailContent.Text = "";
         FlagBar.Children.Clear();
         EpisodeGrid.ItemsSource = null;
+        DetailPic.Source = null;
         try { DetailPic.Source = new BitmapImage(new Uri(v.DisplayPic)); } catch { }
         try
         {
             var d = await _sidecar.DetailAsync(siteKey, v.Id) ?? v;
+            if (token != _detailToken) return;
             d.SiteKey = siteKey;
             d.SiteName = v.SiteName;
             _detailVod = d;
@@ -425,6 +466,12 @@ public sealed partial class MainWindow : Window
     {
         if (_detailVod == null || idx < 0 || idx >= _detailVod.PlaySources.Count) return;
         _flagIndex = idx;
+        for (int i = 0; i < FlagBar.Children.Count; i++)
+            if (FlagBar.Children[i] is Button b)
+                b.Background = i == idx
+                    ? new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                        Windows.UI.Color.FromArgb(255, 255, 122, 26))
+                    : null;
         EpisodeGrid.ItemsSource = _detailVod.PlaySources[idx].Episodes;
     }
 
@@ -447,9 +494,16 @@ public sealed partial class MainWindow : Window
         if (hit != null) _store.Favorites.Remove(hit);
         else
         {
-            v.ExtensionData ??= new Dictionary<string, JsonElement>();
-            v.ExtensionData["configUrl"] = JsonSerializer.SerializeToElement(_configUrl);
-            _store.Favorites.Insert(0, v);
+            _store.Favorites.Insert(0, new Vod
+            {
+                Id = v.Id, Name = v.Name, Pic = v.Pic, Remark = v.Remark,
+                Year = v.Year, Area = v.Area, Score = v.Score,
+                SiteKey = _detailSiteKey, SiteName = v.SiteName,
+                ExtensionData = new Dictionary<string, JsonElement>
+                {
+                    ["configUrl"] = JsonSerializer.SerializeToElement(_configUrl),
+                },
+            });
         }
         UpdateFavBtn();
         try { await _sidecar.SetStoreAsync(new { favorites = _store.Favorites }, "native"); }
@@ -479,7 +533,9 @@ public sealed partial class MainWindow : Window
         if (src == null || epIndex < 0 || epIndex >= src.Episodes.Count) return;
         _epIndex = epIndex;
         long token = ++_playToken;
-        _ignoreEndedUntil = DateTime.UtcNow.AddSeconds(2);
+        _loadingEpisode = true;
+        _resumeSeekSent = false;
+        _ignoreEndedUntil = DateTime.UtcNow.AddMinutes(5);
         EpisodeGrid.SelectedIndex = epIndex;
         RefreshSkipLabels();
         var ep = src.Episodes[epIndex];
@@ -508,7 +564,9 @@ public sealed partial class MainWindow : Window
                 if (token != _playToken) return;
                 if (sniffed == null)
                 {
+                    _loadingEpisode = false;
                     PlayerHint.Text = "嗅探没拿到地址，换条线路试试";
+                    OnPlayerError("加载失败：嗅探没拿到地址");
                     return;
                 }
                 r = await _sidecar.WrapPlayUrlAsync(sniffed.Url, sniffed.Headers);
@@ -522,12 +580,21 @@ public sealed partial class MainWindow : Window
                 headers.Count > 0 && !r.Url.Contains("/proxy?"))
                 url = r.RawUrl;
             _player.Load(url, headers.Count > 0 ? headers : null);
+            _loadingEpisode = false;
+            _loadStartedAt = DateTime.UtcNow;
+            _ignoreEndedUntil = DateTime.UtcNow.AddSeconds(2);
             ApplySpeed();
             PlayerHint.Visibility = Visibility.Visible;
             PlayerHint.Text = "正在起播…";
             RecordHistory(src.Flag, ep.Name);
         }
-        catch (Exception ex) { PlayerHint.Text = "播放失败：" + ex.Message; }
+        catch (Exception ex)
+        {
+            if (token != _playToken) return;
+            _loadingEpisode = false;
+            PlayerHint.Text = "播放失败：" + ex.Message;
+            OnPlayerError("加载失败：" + ex.Message);
+        }
     }
 
     private void RecordHistory(string flag, string epName)
@@ -565,9 +632,10 @@ public sealed partial class MainWindow : Window
     {
         if (_player == null || PlayerLayer.Visibility != Visibility.Visible) return;
         double pos = _player.Position, dur = _player.Duration;
-        if (_resumeAt > 10 && dur > 0 && pos < _resumeAt - 5)
+        if (_resumeAt > 10 && dur > 0 && pos < _resumeAt - 5 && !_resumeSeekSent)
         {
-            _player.Seek(_resumeAt);
+            _resumeSeekSent = true;
+            _player.Seek(Math.Min(_resumeAt, Math.Max(0, dur - 15)));
         }
         else if (_resumeAt > 0 && pos >= _resumeAt - 5) _resumeAt = 0;
         _seeking = true;
@@ -581,6 +649,15 @@ public sealed partial class MainWindow : Window
             PlayerHint.Text = "缓冲中…";
         }
         else if (pos > 0) PlayerHint.Visibility = Visibility.Collapsed;
+        if (pos > 1) _autoRetry = 0;
+        if (!_loadingEpisode && pos <= 0 && !_player.Paused &&
+            _loadStartedAt != DateTime.MinValue &&
+            (DateTime.UtcNow - _loadStartedAt).TotalSeconds > 35 &&
+            _watchdogToken != _playToken)
+        {
+            _watchdogToken = _playToken;
+            OnPlayerError("加载失败：起播超时");
+        }
         ApplySkip(pos, dur);
         // 全屏 3 秒无鼠标移动藏控制条，动一下回来；暂停时不藏
         bool showBars = !_fullscreen || _player.Paused ||
@@ -609,7 +686,9 @@ public sealed partial class MainWindow : Window
     }
 
     private static string Fmt(double s) =>
-        s <= 0 ? "00:00" : $"{(int)s / 60:D2}:{(int)s % 60:D2}";
+        s <= 0 ? "00:00"
+        : s >= 3600 ? $"{(int)s / 3600}:{(int)s % 3600 / 60:D2}:{(int)s % 60:D2}"
+        : $"{(int)s / 60:D2}:{(int)s % 60:D2}";
 
     private void OnPlayPause(object sender, RoutedEventArgs e) => _player?.TogglePause();
 
@@ -648,14 +727,17 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void OnPrevEpisode(object sender, RoutedEventArgs e) =>
-        _ = PlayEpisodeAsync(_epIndex - 1);
+    private void OnPrevEpisode(object sender, RoutedEventArgs e)
+    { _autoRetry = 0; _ = PlayEpisodeAsync(_epIndex - 1); }
 
-    private void OnNextEpisode(object sender, RoutedEventArgs e) =>
-        _ = PlayEpisodeAsync(_epIndex + 1);
+    private void OnNextEpisode(object sender, RoutedEventArgs e)
+    { _autoRetry = 0; _ = PlayEpisodeAsync(_epIndex + 1); }
 
     private void OnClosePlayer(object sender, RoutedEventArgs e)
     {
+        ++_playToken;
+        _loadingEpisode = false;
+        SaveProgressNow();
         _player?.Stop();
         PlayerLayer.Visibility = Visibility.Collapsed;
         if (_fullscreen) ToggleFullscreen();
@@ -668,6 +750,7 @@ public sealed partial class MainWindow : Window
 
     private void ToggleFullscreen()
     {
+        _lastPointerMove = DateTime.UtcNow;
         _fullscreen = !_fullscreen;
         AppWindow.SetPresenter(_fullscreen
             ? AppWindowPresenterKind.FullScreen
@@ -679,6 +762,11 @@ public sealed partial class MainWindow : Window
         _mini = !_mini;
         if (AppWindow.Presenter is OverlappedPresenter p) p.IsAlwaysOnTop = _mini;
         PlayerStats.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
+        var miniVis = _mini ? Visibility.Collapsed : Visibility.Visible;
+        SkipIntroBtn.Visibility = miniVis;
+        SkipOutroBtn.Visibility = miniVis;
+        SpeedBox.Visibility = miniVis;
+        VolumeSlider.Visibility = miniVis;
         AppWindow.Resize(_mini
             ? new Windows.Graphics.SizeInt32(560, 380)
             : new Windows.Graphics.SizeInt32(
@@ -800,6 +888,17 @@ public sealed partial class MainWindow : Window
     // ---------- 键盘：空格暂停、左右快退快进、上下音量、F 全屏、Esc 退出 ----------
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (e.Key == VirtualKey.Escape &&
+            PlayerLayer.Visibility != Visibility.Visible)
+        {
+            if (DetailLayer.Visibility == Visibility.Visible)
+                DetailLayer.Visibility = Visibility.Collapsed;
+            else if (SettingsLayer.Visibility == Visibility.Visible)
+                SettingsLayer.Visibility = Visibility.Collapsed;
+            else return;
+            e.Handled = true;
+            return;
+        }
         if (PlayerLayer.Visibility != Visibility.Visible || _player == null) return;
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(
             (Content as FrameworkElement)?.XamlRoot);
@@ -807,7 +906,6 @@ public sealed partial class MainWindow : Window
         switch (e.Key)
         {
             case VirtualKey.Space:
-                if (focused is Button) return; // 按钮空格走按钮本身
                 _player.TogglePause(); e.Handled = true; break;
             case VirtualKey.Left:
                 _player.Seek(Math.Max(0, _player.Position - 10)); e.Handled = true; break;
@@ -824,7 +922,10 @@ public sealed partial class MainWindow : Window
                 else OnClosePlayer(sender, new RoutedEventArgs());
                 e.Handled = true; break;
             case VirtualKey.M:
-                VolumeSlider.Value = VolumeSlider.Value > 0 ? 0 : 100; e.Handled = true; break;
+                if (VolumeSlider.Value > 0)
+                { _preMuteVolume = VolumeSlider.Value; VolumeSlider.Value = 0; }
+                else VolumeSlider.Value = _preMuteVolume > 0 ? _preMuteVolume : 100;
+                e.Handled = true; break;
         }
     }
 
@@ -865,12 +966,38 @@ public sealed partial class MainWindow : Window
     private void SaveNativeSettings()
     {
         if (_dataDir.Length == 0) return;
-        try { File.WriteAllText(SettingsFile, JsonSerializer.Serialize(_settings)); }
+        try
+        {
+            string tmp = SettingsFile + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(_settings));
+            File.Move(tmp, SettingsFile, true);
+        }
         catch { /* 偏好写失败不打扰播放 */ }
+    }
+
+    private void SaveProgressNow()
+    {
+        try
+        {
+            if (_player == null || _detailVod == null) return;
+            double pos = _player.Position, dur = _player.Duration;
+            if (pos <= 5) return;
+            var h = _store.History.FirstOrDefault(x =>
+                x.SiteKey == _detailSiteKey && x.Id == _detailVod.Id);
+            if (h == null) return;
+            h.ExtensionData ??= new Dictionary<string, JsonElement>();
+            h.ExtensionData["position"] = JsonSerializer.SerializeToElement(
+                dur > 0 && pos > dur - 15 ? 0 : pos);
+            h.ExtensionData["duration"] = JsonSerializer.SerializeToElement(dur);
+            _ = SaveHistoryAsync();
+        }
+        catch { }
     }
 
     private void OnClosed(object sender, WindowEventArgs e)
     {
+        ++_playToken;
+        SaveProgressNow();
         try
         {
             if (!_mini && !_fullscreen)

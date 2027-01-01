@@ -239,6 +239,19 @@ public sealed class MpvPlayer : IDisposable
 
     private void OnRendering(object? sender, object e)
     {
+        try { OnRenderingCore(); }
+        catch (Exception ex)
+        {
+            if (!_renderErrorReported)
+            {
+                _renderErrorReported = true;
+                RaiseError("渲染失败：" + ex.Message);
+            }
+        }
+    }
+
+    private void OnRenderingCore()
+    {
         if (!_ready || _swapChain == null || _renderCtx == IntPtr.Zero) return;
         ulong flags = Mpv.mpv_render_context_update(_renderCtx);
         if ((flags & 1) == 0) return; // MPV_RENDER_UPDATE_FRAME
