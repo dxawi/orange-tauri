@@ -210,6 +210,43 @@ function savedSiteName(item) {
   return (item && item.siteName) || siteNameForKey(item && item.siteKey);
 }
 
+// 历史/收藏只显示当前配置下的记录（Gong 2027-01-01 定版）：别的配置
+// 的记录点进去站不在当前配置里、放不出来，干脆不显示；切回那个配置
+// 它们还在，不删。地址先归一化：剥 gh-proxy 等镜像前缀、jsdelivr 形式
+// 还原成 raw、去尾斜杠，同一配置填原地址/镜像地址都认。旧记录没存
+// configUrl 的，按站还在不在当前配置里判断（在就能播、显示）。
+function normalizeConfigUrl(url) {
+  let u = String(url || '').trim();
+  if (!u) return '';
+  for (let i = 0; i < 3; i += 1) {
+    const m = u.match(/^https?:\/\/(?:gh-proxy\.org|gh-proxy\.com|ghproxy\.net|mirror\.ghproxy\.com|gh\.nny\.de5\.net)\/(.+)$/i);
+    if (!m) break;
+    u = m[1];
+    if (!/^https?:\/\//i.test(u)) u = `https://${u}`;
+  }
+  const jsd = u.match(/^https?:\/\/cdn\.jsdelivr\.net\/gh\/([^/]+)\/([^/@]+)@([^/]+)\/(.+)$/i);
+  if (jsd) u = `https://raw.githubusercontent.com/${jsd[1]}/${jsd[2]}/${jsd[3]}/${jsd[4]}`;
+  return u.replace(/\/+$/, '');
+}
+function savedInCurrentConfig(item) {
+  if (!item) return false;
+  const cur = normalizeConfigUrl(state.configUrl);
+  const own = normalizeConfigUrl(item.configUrl);
+  if (own) {
+    if (own !== cur) return false;
+  } else if (!cur) {
+    return true; // 没配置、旧记录也没地址，无从判断先显示
+  }
+  // 站已不在当前配置（配置更新删站）点进去也放不出来，一并隐藏；
+  // 站点列表还没加载完时不误藏
+  if (state.sites.length && item.siteKey
+    && !state.sites.some((x) => x.key === item.siteKey)) return false;
+  return true;
+}
+function visibleSaved(list) {
+  return (list || []).filter(savedInCurrentConfig);
+}
+
 function cardHtml(vod, siteName, index = 99) {
   const pic = vod.picProxy || vod.pic;
   // 首屏海报优先并行：前 24 张 eager（约首屏 3 行），前 12 张高优先；
@@ -342,6 +379,7 @@ function bindPosterFallback(el, vod, siteKey, onFound, onBadDimension) {
 
 // ---------- 配置与站点 ----------
 function applyConfigData(data, url) {
+  const configChanged = normalizeConfigUrl(state.configUrl) !== normalizeConfigUrl(url);
   state.sites = data.sites;
   state.configUrl = url;
   if (data.configHistory) { state.configHistory = data.configHistory; renderConfigHistory(); }
@@ -358,6 +396,11 @@ function applyConfigData(data, url) {
   if (state.tmdbMode) select.value = '__tmdb__';
   else if (data.sites.some((s) => s.key === state.siteKey)) select.value = state.siteKey;
   syncSiteSelectLabel();
+  // 换了配置：历史/收藏只显示新配置下的记录，旧勾选作废，正在看就刷新
+  if (configChanged) exitHistorySelectMode();
+  if (state.currentView === 'history' && !historySelectMode) renderSaved('history');
+  if (state.currentView === 'favorites') renderSaved('favorites');
+  updateFavBtn();
   updateDetailSource(); // 站点列表刷新（jar 探针等）后来源行站名跟上
   if (data.notice) toast(data.notice, 4000);
   return data.sites.find((s) => s.indexs === 1 && !s.unsupported)
@@ -1527,9 +1570,11 @@ async function playEpisode(sourceIndex, epIndex, triedSources = new Set(), start
 }
 
 function findHistoryItem(siteKey, id, name) {
-  return state.history.find((h) => h.siteKey === siteKey && h.id === id)
+  // 只认当前配置的记录：别的配置同站同 id/同名不是同一条，别串续播
+  const list = visibleSaved(state.history);
+  return list.find((h) => h.siteKey === siteKey && h.id === id)
     // 详情 id 偶尔和列表 id 写法不同，按片名兜底找回记忆
-    || (name ? state.history.find((h) => h.name === name && h.position > 0) : null)
+    || (name ? list.find((h) => h.name === name && h.position > 0) : null)
     || null;
 }
 // 详情海报是权威图：与历史/收藏存的不同就写回并打校正标记
@@ -1538,7 +1583,8 @@ function updateSavedPosterFromDetail(siteKey, vod) {
   if (sharedHistoryPics(state.history).has(normalizedPicKey(vod.pic))) return;
   let changed = false;
   for (const list of [state.history, state.favorites]) {
-    const item = list.find((h) => h.siteKey === siteKey && h.id === vod.id);
+    const item = list.find((h) => h.siteKey === siteKey && h.id === vod.id
+      && savedInCurrentConfig(h));
     if (!item) continue;
     if (normalizedPicKey(item.pic) !== normalizedPicKey(vod.pic)) {
       item.pic = vod.pic;
@@ -1582,7 +1628,9 @@ function recordHistory(vod, sourceName, epName) {
     picCheckedPic: keepOldPic ? (old.picCheckedPic || '') : (vod.pic || ''),
   };
   state.history = [item, ...state.history.filter(
-    (h) => !(h.siteKey === item.siteKey && h.id === item.id))].slice(0, 100);
+    (h) => !(h.siteKey === item.siteKey && h.id === item.id
+      && (!h.configUrl
+        || normalizeConfigUrl(h.configUrl) === normalizeConfigUrl(item.configUrl))))].slice(0, 100);
   window.orange.setStore({ history: state.history });
 }
 // 续播进度：播放中每 5 秒落盘一次，暂停/关小窗/关 App 立刻存。
@@ -1671,7 +1719,7 @@ function resumeTarget(vod) {
 }
 function updateFavBtn() {
   const vod = state.detail;
-  const on = Boolean(vod) && state.favorites.some((f) => f.siteKey === state.detailSiteKey && f.id === vod.id);
+  const on = Boolean(vod) && state.favorites.some((f) => f.siteKey === state.detailSiteKey && f.id === vod.id && savedInCurrentConfig(f));
   const btn = $('#favBtn');
   btn.textContent = on ? '★ 已收藏' : '☆ 收藏';
   btn.classList.toggle('on', on);
@@ -1833,7 +1881,7 @@ async function doSearch() {
 // 不停播，进度保存时可能重建该条，属正常。
 let historySelectMode = false;
 const historySelected = new Set();
-const historyKey = (v) => `${v.siteKey}|${v.id}`;
+const historyKey = (v) => `${normalizeConfigUrl(v.configUrl)}|${v.siteKey}|${v.id}`;
 function exitHistorySelectMode() {
   historySelectMode = false;
   historySelected.clear();
@@ -1841,13 +1889,14 @@ function exitHistorySelectMode() {
 function updateHistorySelectBar() {
   const bar = $('#historySelectBar');
   if (!bar) return;
-  bar.classList.toggle('hidden', !historySelectMode || state.history.length === 0);
+  const total = visibleSaved(state.history).length;
+  bar.classList.toggle('hidden', !historySelectMode || total === 0);
   const n = historySelected.size;
   const delBtn = $('#historyDeleteSelectedBtn');
   delBtn.textContent = `删除选中（${n}）`;
   delBtn.disabled = n === 0;
   $('#historySelectAllBtn').textContent =
-    n > 0 && n === state.history.length ? '取消全选' : '全选';
+    n > 0 && n === total ? '取消全选' : '全选';
 }
 
 // 历史/收藏海报自愈：有些站没海报时给年龄占位图标（大大的「18」小方图），
@@ -2182,10 +2231,16 @@ function scheduleHistoryPosterChecks(list) {
   pumpHistoryPicChecks();
 }
 function renderSaved(view) {
-  const list = view === 'favorites' ? state.favorites : state.history;
+  const all = view === 'favorites' ? state.favorites : state.history;
+  const list = visibleSaved(all); // 只显示当前配置的，别的配置隐藏不删
   const grid = $(view === 'favorites' ? '#favGrid' : '#historyGrid');
   const empty = $(view === 'favorites' ? '#favEmpty' : '#historyEmpty');
   grid.innerHTML = list.map((v, j) => cardHtml(v, savedSiteName(v), j)).join('');
+  empty.textContent = all.length && !list.length
+    ? (view === 'favorites'
+      ? '当前配置下还没有收藏（其他配置的收藏已隐藏）'
+      : '当前配置下还没有观看记录（其他配置的记录已隐藏）')
+    : (view === 'favorites' ? '还没有收藏' : '还没有观看记录');
   empty.classList.toggle('hidden', list.length > 0);
   if (view === 'history') {
     $('#clearHistoryBtn').classList.toggle('hidden', list.length === 0);
@@ -2219,7 +2274,7 @@ function renderSaved(view) {
         ? { favorites: state.favorites } : { history: state.history });
     }, view === 'history' && list[i].siteKey && list[i].id ? () => {
       list[i].picBadDimension = true;
-      scheduleHistoryPosterChecks(state.history);
+      scheduleHistoryPosterChecks(visibleSaved(state.history));
     } : null);
     el.addEventListener('click', () => {
       if (view === 'history' && historySelectMode) {
@@ -2252,9 +2307,10 @@ document.querySelectorAll('.nav').forEach((el) => {
   });
 });
 $('#clearHistoryBtn').addEventListener('click', () => {
-  if (!state.history.length) return;
-  if (!window.confirm(`清空观看记录？\n共 ${state.history.length} 条，清空后不能恢复。`)) return;
-  state.history = [];
+  const visible = visibleSaved(state.history);
+  if (!visible.length) return;
+  if (!window.confirm(`清空当前配置的观看记录？\n共 ${visible.length} 条，清空后不能恢复。其他配置的记录保留。`)) return;
+  state.history = state.history.filter((v) => !savedInCurrentConfig(v));
   exitHistorySelectMode();
   window.orange.setStore({ history: state.history });
   renderSaved('history');
@@ -2270,8 +2326,9 @@ $('#historySelectCancelBtn').addEventListener('click', () => {
   renderSaved('history');
 });
 $('#historySelectAllBtn').addEventListener('click', () => {
-  if (historySelected.size === state.history.length) historySelected.clear();
-  else state.history.forEach((v) => historySelected.add(historyKey(v)));
+  const visible = visibleSaved(state.history);
+  if (historySelected.size === visible.length) historySelected.clear();
+  else visible.forEach((v) => historySelected.add(historyKey(v)));
   renderSaved('history');
 });
 $('#historyDeleteSelectedBtn').addEventListener('click', () => {
@@ -2958,10 +3015,10 @@ $('#loadMore').addEventListener('click', () => { loadMoreAutoBlocked = false; lo
 $('#favBtn').addEventListener('click', () => {
   const vod = state.detail;
   if (!vod) return;
-  const exists = state.favorites.some((f) => f.siteKey === state.detailSiteKey && f.id === vod.id);
+  const exists = state.favorites.some((f) => f.siteKey === state.detailSiteKey && f.id === vod.id && savedInCurrentConfig(f));
   if (exists) {
     state.favorites = state.favorites.filter(
-      (f) => !(f.siteKey === state.detailSiteKey && f.id === vod.id));
+      (f) => !(f.siteKey === state.detailSiteKey && f.id === vod.id && savedInCurrentConfig(f)));
     toast('已取消收藏');
   } else {
     state.favorites.unshift({
@@ -3097,6 +3154,8 @@ if (window.orange.onWindowMaximized) {
     state.configHistory = saved.configHistory || [];
     state.lastHome = saved.lastHome || null;
     state.placeholderPics = saved.placeholderPics || [];
+    // 配置还没加载完先认上次地址，历史/收藏过滤不闪别的配置的记录
+    state.configUrl = saved.configUrl || '';
     renderConfigHistory();
     // 上次停在某个站就恢复那个站：TMDB 先占位（不记为上次选择），
     // 配置加载完切回上次站源；上次是 TMDB/没记录才停 TMDB
