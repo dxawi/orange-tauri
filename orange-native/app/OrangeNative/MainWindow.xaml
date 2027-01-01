@@ -138,7 +138,13 @@
 
     <!-- 左导航（定版：只留主页/收藏/历史/设置，分类在顶部，选中橙字深棕底） -->
     <StackPanel x:Name="LeftNav" Grid.Column="0" Background="#0E0E13" Padding="18,26" Spacing="6">
-      <TextBlock Text="🍊 一个橙子" FontSize="22" FontWeight="Bold" Foreground="White" Margin="8,0,0,28"/>
+      <StackPanel Orientation="Horizontal" Spacing="10" Margin="8,0,0,28">
+        <Grid Width="34" Height="34">
+          <Ellipse Fill="#FF7A1A"/>
+          <Ellipse Width="18" Height="10" Fill="#34C77B" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-2,-4,0"/>
+        </Grid>
+        <TextBlock Text="一个橙子" FontSize="22" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+      </StackPanel>
       <Button x:Name="NavHome" Style="{StaticResource NavBtn}" Content="主页" HorizontalAlignment="Stretch" Click="OnNavHome"/>
       <Button x:Name="NavFav" Style="{StaticResource NavBtn}" Content="收藏" HorizontalAlignment="Stretch" Click="OnNavFav"/>
       <Button x:Name="NavHistory" Style="{StaticResource NavBtn}" Content="历史" HorizontalAlignment="Stretch" Click="OnNavHistory"/>
@@ -233,7 +239,7 @@
             <Button Content="清除收藏" Click="OnClearFavorites"/>
           </StackPanel>
           <TextBlock x:Name="SettingsStatus" Foreground="#FFB26B" TextWrapping="Wrap"/>
-          <TextBlock Text="原生版 0.5.1 · WinUI 3 + libmpv 原生界面/播放（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+          <TextBlock Text="原生版 0.5.2 · WinUI 3 + libmpv 原生界面/播放（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                      Foreground="#9A9AA5" FontSize="12"/>
         </StackPanel>
       </Grid>
