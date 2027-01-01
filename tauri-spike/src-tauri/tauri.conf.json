@@ -32,9 +32,18 @@
     ],
     "resources": {
       "../sidecar-bundle": "sidecar-bundle"
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ]
+      }
     }
   },
   "identifier": "com.jianyingshi.orange.taurispike",
   "productName": "一个橙子（新壳测试）",
-  "version": "0.2.10"
+  "version": "0.2.11"
 }
