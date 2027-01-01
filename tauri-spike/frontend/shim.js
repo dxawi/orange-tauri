@@ -163,6 +163,7 @@
     e.stopPropagation();
   }, true);
 
+  var miniFs = false; // 小窗窗口全屏中（界面切正常全屏控制，藏小窗钮）
   var clientId = Math.random().toString(36).slice(2);
   function isMediaUrl(u) {
     return /\.(m3u8|mp4|flv|mkv|mov|webm)(\?|$)/i.test(u || '')
@@ -227,14 +228,38 @@
     becomeMini: function (target) {
       return wrapOk(invoke('become_mini', { target: target || {} }));
     },
-    returnFromMini: function () { return wrapOk(invoke('return_from_mini')); },
-    closeMiniSelf: function () { return wrapOk(invoke('close_mini_self')); },
+    returnFromMini: function () {
+      miniFs = false;
+      document.body.classList.remove('mini-fullscreen');
+      return wrapOk(invoke('return_from_mini'));
+    },
+    closeMiniSelf: function () {
+      miniFs = false;
+      document.body.classList.remove('mini-fullscreen');
+      return wrapOk(invoke('close_mini_self'));
+    },
     minimizeMini: function () { return wrapOk(invoke('minimize_mini')); },
     dragMiniStart: function () { invoke('drag_mini_start'); },
     dragMiniMove: function () { invoke('drag_mini_move'); },
     dragMiniEnd: function () { invoke('drag_mini_end'); },
-    fullscreenMini: function () { return wrapOk(invoke('fullscreen_mini')); },
-    exitFullscreenMini: function () { return wrapOk(invoke('exit_fullscreen_mini')); },
+    fullscreenMini: function () {
+      return wrapOk(invoke('fullscreen_mini')).then(function (r) {
+        if (r.ok) {
+          miniFs = !miniFs;
+          document.body.classList.toggle('mini-fullscreen', miniFs);
+        }
+        return r;
+      });
+    },
+    exitFullscreenMini: function () {
+      return wrapOk(invoke('exit_fullscreen_mini')).then(function (r) {
+        if (r.ok) {
+          miniFs = false;
+          document.body.classList.remove('mini-fullscreen');
+        }
+        return r;
+      });
+    },
     setSpaceCapture: function (on) { spaceCapture = Boolean(on); },
     onSpaceToggle: function (cb) { spaceToggleCbs.push(cb); },
     claimPlayback: function () { return wrapOk(invoke('claim_playback')); },
@@ -247,4 +272,102 @@
     onPrepareQuit: onShell('prepare-quit'),
   };
   window.__ORANGE_SPIKE__ = true;
+
+  // ===== 小窗定版（Gong 2027-01-01）：只有点「小窗模式」按钮才进小窗；
+  // 点顶部导航/搜索/换站离开播放页正常停播，不再自动变小窗。
+  // 正式 renderer 不动，全部在垫片里注入/拦截（app.js 顶层函数是
+  // 全局绑定，替换 window.showView/enterMiniPlayer 后内部调用走新版；
+  // state/saveProgress 等词法全局在调用时解析）。 =====
+  var explicitMini = false;
+  var style = document.createElement('style');
+  style.textContent = [
+    // 小窗全屏：藏小窗钮（左上返回/右上最小化关闭/中间大圆钮/底部小窗条），
+    // 显示正常顶部工具条+底部条，与普通全屏一致
+    'body.mini-fullscreen .mini-actions,body.mini-fullscreen .mini-center,',
+    'body.mini-fullscreen .mini-bottom,body.mini-fullscreen .mini-drag,',
+    'body.mini-fullscreen .mini-edge{display:none!important}',
+    'body.mini-fullscreen .mini-player .speed-bar{display:flex!important}',
+    'body.mini-fullscreen .mini-player .bottom-bar{display:flex!important}',
+    'body.mini-fullscreen.desktop-mini .mini-player{cursor:default}',
+    'body.mini-fullscreen.desktop-mini .mini-player:not(.show-chrome){cursor:default}',
+    // 已在小窗里不再显示小窗模式钮
+    'body.desktop-mini #miniModeBtn{display:none!important}',
+  ].join('');
+  document.head.appendChild(style);
+
+  // 小窗全屏时点正常全屏钮 = 退小窗全屏回小窗（别再叠文档全屏）
+  document.addEventListener('click', function (e) {
+    if (!miniFs) return;
+    if (e.target.closest && e.target.closest('#fullscreenBtn,#bbFullscreen')) {
+      e.preventDefault();
+      e.stopPropagation();
+      window.orange.exitFullscreenMini();
+    }
+  }, true);
+
+  function stopPlaybackLeaving() {
+    try { saveProgress(true); } catch (e) {}
+    try { attachSeq += 1; } catch (e) {}
+    try { stopPlayer(document.querySelector('#player')); } catch (e) {}
+    if (window.orange.stopTranscode) window.orange.stopTranscode().catch(function () {});
+    try {
+      state.playingTitle = '';
+      state.currentStream = null;
+      state.activePlayKey = '';
+      state.epIndex = -1;
+    } catch (e) {}
+  }
+
+  function patchApp() {
+    if (typeof window.showView !== 'function'
+      || typeof window.enterMiniPlayer !== 'function') return;
+    var origShowView = window.showView;
+    var origEnterMini = window.enterMiniPlayer;
+    // 自动进小窗全部拦下（点导航、起播后冒小窗等），只认按钮
+    window.enterMiniPlayer = function (target) {
+      if (!explicitMini) return Promise.resolve(false);
+      return origEnterMini(target);
+    };
+    window.showView = function (name, opts) {
+      opts = opts || {};
+      var leaving = false;
+      try {
+        leaving = state.currentView === 'detail' && name !== 'detail'
+          && !state.miniDesktop;
+      } catch (e) {}
+      if (leaving) stopPlaybackLeaving();
+      var next = {};
+      for (var k in opts) next[k] = opts[k];
+      next.noMini = true;
+      return origShowView(name, next);
+    };
+    // 播放器顶部工具条加「小窗模式」钮（选集/全屏那排，扁平同款）
+    var bar = document.querySelector('#speedBar');
+    var fsBtn = document.querySelector('#fullscreenBtn');
+    if (bar && fsBtn && !document.querySelector('#miniModeBtn')) {
+      var btn = document.createElement('button');
+      btn.id = 'miniModeBtn';
+      btn.type = 'button';
+      btn.textContent = '小窗模式';
+      btn.title = '主播放器变小窗继续播，浏览窗口打开首页';
+      btn.addEventListener('click', function () {
+        explicitMini = true;
+        Promise.resolve(window.enterMiniPlayer({ view: 'home' }))
+          .then(function (ok) {
+            explicitMini = false;
+            if (!ok) {
+              try { toast('先选一集开始播放再进小窗'); } catch (e) {}
+            }
+          })
+          .catch(function () { explicitMini = false; });
+        btn.blur();
+      });
+      bar.insertBefore(btn, fsBtn);
+    }
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', patchApp);
+  } else {
+    patchApp();
+  }
 })();
