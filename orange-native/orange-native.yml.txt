@@ -1,0 +1,182 @@
+# 原生版一个橙子（WinUI 3 + libmpv + Node sidecar）Windows 构建。
+# 产物发本仓 prerelease orange-native-test 的 orange-native.zip（免安装，
+# 完整解压后运行 OrangeNative.exe），不用 artifact（配额已满）。
+# 不动正式 Tauri workflow（tauri-spike.yml）与其 Release 资产。
+# 前提：仓库根含 orange-native/、tauri-spike/、windows/ 三个目录
+# （dxawi/orange-tauri 现状）。Muse GitHub App 无 workflows 权限，
+# 本文件需经浏览器加入仓库 .github/workflows/ 后才会生效。
+name: orange-native
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "orange-native/app/**"
+      - ".github/workflows/orange-native.yml"
+permissions:
+  contents: write
+concurrency:
+  group: orange-native
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.404"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # fetch-libmpv.ps1 实际输出到 orange-native/prototype/lib（脚本内写死），
+      # 而 app csproj 的 Content 是 ..\lib\*.dll（即 orange-native/app/lib），
+      # 这里桥接拷贝，两处都留，publish 后再兜底拷一份到 exe 同级。
+      - name: Fetch pinned LGPL libmpv and stage into app/lib
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./orange-native/prototype/fetch-libmpv.ps1
+          New-Item -ItemType Directory -Force orange-native/app/lib | Out-Null
+          Copy-Item orange-native/prototype/lib/*.dll orange-native/app/lib/ -Force
+          if (-not (Test-Path orange-native/app/lib/libmpv-2.dll)) {
+            throw 'libmpv-2.dll missing in orange-native/app/lib after fetch'
+          }
+          Get-ChildItem orange-native/app/lib | Select-Object Name,
+            @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+
+      # sidecar 运行时与正式 Tauri 版同脚本生成（只读复用，不改正式文件）：
+      # windows/python-runtime、java-runtime、java-host、ffmpeg-runtime
+      - name: Prepare sidecar runtimes
+        shell: pwsh
+        run: |
+          ./windows/scripts/prepare-python.ps1
+          ./windows/scripts/prepare-java.ps1
+          ./windows/scripts/prepare-ffmpeg.ps1
+
+      - name: Install windows deps (cheerio/acorn for sidecar)
+        working-directory: windows
+        run: npm install --no-audit --no-fund --ignore-scripts
+
+      # prepare-sidecar.mjs 从 tauri-spike/sidecar + windows/ 组
+      # tauri-spike/sidecar-bundle（server.js、src/、assets/crypto-js.js、
+      # python/、java/、node_modules 传递依赖、四个运行时目录），
+      # 缺 node 依赖直接失败。node.exe 拷 runner 的 Node 22。
+      - name: Prepare sidecar bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node tauri-spike/scripts/prepare-sidecar.mjs
+          Copy-Item (Get-Command node).Source tauri-spike/sidecar-bundle/node.exe
+          Get-ChildItem tauri-spike/sidecar-bundle | Select-Object Name
+
+      - name: Publish native app (WinUI3 unpackaged, self-contained)
+        shell: pwsh
+        run: >
+          dotnet publish orange-native/app/OrangeNative/OrangeNative.csproj
+          -c Release -r win-x64 --self-contained true
+          -o orange-native/app/publish
+
+      # 组包：publish/ 根 = OrangeNative.exe + libmpv 等 DLL，
+      # publish/sidecar/ = 完整 sidecar bundle（含 node.exe 与运行时）。
+      # 全量校验：任一运行时缺失直接失败，不出半残包。
+      - name: Assemble publish + sidecar and verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pub = 'orange-native/app/publish'
+          Copy-Item orange-native/app/lib/*.dll $pub -Force
+          if (Test-Path "$pub/sidecar") { Remove-Item "$pub/sidecar" -Recurse -Force }
+          Copy-Item -Recurse tauri-spike/sidecar-bundle "$pub/sidecar"
+          $required = @(
+            "$pub/OrangeNative.exe",
+            "$pub/libmpv-2.dll",
+            "$pub/sidecar/node.exe",
+            "$pub/sidecar/server.js",
+            "$pub/sidecar/src/core.js",
+            "$pub/sidecar/assets/crypto-js.js",
+            "$pub/sidecar/node_modules/cheerio/package.json",
+            "$pub/sidecar/python-runtime/python.exe",
+            "$pub/sidecar/java-runtime/bin/java.exe",
+            "$pub/sidecar/java-host/host.jar",
+            "$pub/sidecar/ffmpeg-runtime/ffmpeg.exe"
+          )
+          foreach ($f in $required) {
+            if (-not (Test-Path $f)) { throw "missing packaged file: $f" }
+          }
+          $size = (Get-ChildItem $pub -Recurse -File |
+            Measure-Object Length -Sum).Sum
+          Write-Host ("publish size: {0:N1} MB" -f ($size / 1MB))
+
+      # sidecar 冒烟：用包内 node.exe 真启动 server.js，端口文件 + /health
+      # 不过就构建失败。GUI 本体不在 runner 上启动（无真机显示环境），
+      # WinUI/libmpv 行为靠 Gong 真机验，不在此冒充通过。
+      - name: Smoke test packaged sidecar
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pub = (Resolve-Path 'orange-native/app/publish').Path
+          $dataDir = Join-Path $env:TEMP 'orange-native-smoke-data'
+          if (Test-Path $dataDir) { Remove-Item $dataDir -Recurse -Force }
+          New-Item -ItemType Directory -Force $dataDir | Out-Null
+          $env:ORANGE_USER_DATA = $dataDir
+          $proc = Start-Process "$pub\sidecar\node.exe" `
+            -ArgumentList "`"$pub\sidecar\server.js`"" `
+            -WorkingDirectory "$pub\sidecar" -PassThru -WindowStyle Hidden
+          try {
+            $port = $null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              if ($proc.HasExited) {
+                throw "sidecar exited early code=$($proc.ExitCode)"
+              }
+              $pf = Join-Path $dataDir 'sidecar-port.txt'
+              if (Test-Path $pf) {
+                $port = (Get-Content $pf -Raw).Trim()
+                if ($port) { break }
+              }
+            }
+            if (-not $port) { throw 'sidecar port file not created in 30s' }
+            $health = Invoke-RestMethod "http://127.0.0.1:$port/health" -TimeoutSec 5
+            if (-not $health.ok) { throw 'sidecar health not ok' }
+            Write-Host "SMOKE OK sidecar port=$port"
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Get-Process node,python,java,ffmpeg -ErrorAction SilentlyContinue |
+              Where-Object { $_.Path -like "$pub*" } |
+              Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Package zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Compress-Archive -Path orange-native/app/publish/* `
+            -DestinationPath orange-native.zip -Force
+          Get-Item orange-native.zip | Select-Object Name,
+            @{n='MB';e={[math]::Round($_.Length/1MB,1)}}
+
+      - name: Publish to prerelease orange-native-test
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view orange-native-test 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create orange-native-test --prerelease `
+              --title "orange-native test" `
+              --notes "原生版一个橙子测试包（WinUI 3 + libmpv + sidecar，免安装完整解压运行 OrangeNative.exe）。非正式版，不覆盖 Tauri 正式资产。"
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          }
+          gh release upload orange-native-test orange-native.zip --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed' }
