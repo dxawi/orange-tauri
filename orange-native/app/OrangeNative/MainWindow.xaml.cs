@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.4.2";
+    private const string AppVersion = "0.4.3";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -195,7 +195,7 @@ public sealed partial class MainWindow : Window
             CategoryBar.Children.Clear();
             foreach (var c in _categories)
             {
-                var b = new Button { Content = c.Name, Tag = c };
+                var b = new Button { Content = c.Name, Tag = c, Style = (Style)RootGrid.Resources["ChipBtn"] };
                 b.Click += async (_, _) => await LoadCategoryAsync(c, 1);
                 CategoryBar.Children.Add(b);
             }
@@ -247,8 +247,46 @@ public sealed partial class MainWindow : Window
         if (_category != null) await LoadCategoryAsync(_category, _page + 1);
     }
 
+    // 预览图定版：左导航选中橙字深棕底，其余灰白
+    private void SetNavSelected(Button sel)
+    {
+        foreach (var b in new[] { NavHome, NavMovie, NavSeries, NavVariety,
+                                  NavAnime, NavFav, NavHistory, NavSettings })
+        {
+            bool on = b == sel;
+            b.Background = on
+                ? new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                    Windows.UI.Color.FromArgb(255, 58, 36, 16))
+                : new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                    Windows.UI.Color.FromArgb(0, 0, 0, 0));
+            b.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
+                ? Windows.UI.Color.FromArgb(255, 255, 122, 26)
+                : Windows.UI.Color.FromArgb(255, 216, 216, 224));
+            b.FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
+                              : Microsoft.UI.Text.FontWeights.Normal;
+        }
+    }
+
+    private async void OnNavCategory(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button b) return;
+        SetNavSelected(b);
+        SettingsLayer.Visibility = Visibility.Collapsed;
+        DetailLayer.Visibility = Visibility.Collapsed;
+        string kw = b.Tag as string ?? "";
+        var c = _categories.FirstOrDefault(x => x.Name.Contains(kw));
+        if (c != null) await LoadCategoryAsync(c, 1);
+        else EmptyText.Text = "当前站点没有「" + b.Content + "」分类，换个站点试试";
+    }
+
+    private void OnBannerPlay(object sender, RoutedEventArgs e)
+    {
+        if (_bannerVod != null) _ = OpenDetailAsync(_bannerVod);
+    }
+
     private void OnNavHome(object sender, RoutedEventArgs e)
     {
+        SetNavSelected(NavHome);
         SettingsLayer.Visibility = Visibility.Collapsed;
         DetailLayer.Visibility = Visibility.Collapsed;
         _ = LoadHomeAsync();
@@ -272,6 +310,7 @@ public sealed partial class MainWindow : Window
 
     private void OnNavFav(object sender, RoutedEventArgs e)
     {
+        SetNavSelected(NavFav);
         DetailLayer.Visibility = Visibility.Collapsed;
         SettingsLayer.Visibility = Visibility.Collapsed;
         ++_navToken;
@@ -280,14 +319,18 @@ public sealed partial class MainWindow : Window
 
     private void OnNavHistory(object sender, RoutedEventArgs e)
     {
+        SetNavSelected(NavHistory);
         DetailLayer.Visibility = Visibility.Collapsed;
         SettingsLayer.Visibility = Visibility.Collapsed;
         ++_navToken;
         ShowPosters(VisibleSaved(_store.History), "历史记录", showBanner: false);
     }
 
-    private void OnNavSettings(object sender, RoutedEventArgs e) =>
+    private void OnNavSettings(object sender, RoutedEventArgs e)
+    {
+        SetNavSelected(NavSettings);
         SettingsLayer.Visibility = Visibility.Visible;
+    }
 
     private void OnCloseSettings(object sender, RoutedEventArgs e) =>
         SettingsLayer.Visibility = Visibility.Collapsed;
@@ -438,7 +481,7 @@ public sealed partial class MainWindow : Window
             for (int i = 0; i < d.PlaySources.Count; i++)
             {
                 int idx = i;
-                var b = new Button { Content = d.PlaySources[i].Flag };
+                var b = new Button { Content = d.PlaySources[i].Flag, Style = (Style)RootGrid.Resources["ChipBtn"] };
                 b.Click += (_, _) => SelectFlag(idx);
                 FlagBar.Children.Add(b);
             }
