@@ -45,5 +45,6 @@
   },
   "identifier": "com.jianyingshi.orange.taurispike",
   "productName": "一个橙子",
-  "version": "1.0.2"
+  "version": "1.0.3",
+  "mainBinaryName": "一个橙子"
 }
