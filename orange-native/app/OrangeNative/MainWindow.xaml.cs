@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.4.5";
+    private const string AppVersion = "0.4.7";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -60,7 +60,24 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        SetNavSelected(NavHome); // 预览图：首页初始橙色高亮
+        try
+        {
+            var tb = AppWindow.TitleBar;
+            var bg = Windows.UI.Color.FromArgb(255, 11, 11, 15);
+            var fg = Windows.UI.Color.FromArgb(255, 232, 232, 238);
+            tb.BackgroundColor = bg; tb.ForegroundColor = fg;
+            tb.InactiveBackgroundColor = bg;
+            tb.InactiveForegroundColor = Windows.UI.Color.FromArgb(255, 138, 138, 150);
+            tb.ButtonBackgroundColor = bg; tb.ButtonForegroundColor = fg;
+            tb.ButtonInactiveBackgroundColor = bg;
+            tb.ButtonInactiveForegroundColor = Windows.UI.Color.FromArgb(255, 138, 138, 150);
+            tb.ButtonHoverBackgroundColor = Windows.UI.Color.FromArgb(255, 42, 26, 12);
+            tb.ButtonHoverForegroundColor = Windows.UI.Color.FromArgb(255, 255, 178, 107);
+            tb.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 255, 122, 26);
+            tb.ButtonPressedForegroundColor = Windows.UI.Color.FromArgb(255, 255, 255, 255);
+        }
+        catch { }
+        SetNavSelected(NavHome); // 主页初始橙色高亮
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 860));
         Closed += OnClosed;
         if (Content is FrameworkElement root) root.KeyDown += OnRootKeyDown;
@@ -221,6 +238,18 @@ public sealed partial class MainWindow : Window
         var site = _site;
         long token = ++_navToken;
         _category = c; _page = page;
+        foreach (var child in CategoryBar.Children.OfType<Button>())
+        {
+            bool on = child.Tag is Category cc && cc.Id == c.Id;
+            child.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
+                ? Windows.UI.Color.FromArgb(255, 58, 36, 16)
+                : Windows.UI.Color.FromArgb(255, 28, 28, 36));
+            child.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
+                ? Windows.UI.Color.FromArgb(255, 255, 122, 26)
+                : Windows.UI.Color.FromArgb(255, 232, 232, 238));
+            child.FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
+                                  : Microsoft.UI.Text.FontWeights.Normal;
+        }
         LoadMoreBtn.IsEnabled = false;
         try
         {
@@ -251,8 +280,7 @@ public sealed partial class MainWindow : Window
     // 预览图定版：左导航选中橙字深棕底，其余灰白
     private void SetNavSelected(Button sel)
     {
-        foreach (var b in new[] { NavHome, NavMovie, NavSeries, NavVariety,
-                                  NavAnime, NavFav, NavHistory, NavSettings })
+        foreach (var b in new[] { NavHome, NavFav, NavHistory, NavSettings })
         {
             bool on = b == sel;
             b.Background = on
@@ -268,18 +296,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async void OnNavCategory(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button b) return;
-        SetNavSelected(b);
-        LeavePlayerIfOpen();
-        SettingsLayer.Visibility = Visibility.Collapsed;
-        DetailLayer.Visibility = Visibility.Collapsed;
-        string kw = b.Tag as string ?? "";
-        var c = _categories.FirstOrDefault(x => x.Name.Contains(kw));
-        if (c != null) await LoadCategoryAsync(c, 1);
-        else EmptyText.Text = "当前站点没有「" + b.Content + "」分类，换个站点试试";
-    }
 
     private void OnBannerPlay(object sender, RoutedEventArgs e)
     {
