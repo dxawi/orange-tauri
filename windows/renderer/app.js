@@ -279,9 +279,41 @@ function bindCardHover(el, siteKey, vod) {
   el.addEventListener('mouseenter', start);
   el.addEventListener('mouseleave', () => clearTimeout(timer));
 }
+// 长按海报搜索（Gong 2027-01-01）：长按 600ms 多站搜该片，
+// 短按原行为不变；移动超 10px（滚动/拖动）取消，长按触发后
+// 吞掉随后的 click，别又打开详情。历史选择模式下不触发。
+function bindLongPressSearch(el, name, canFire) {
+  if (!el || !name) return;
+  let timer = null;
+  let startX = 0; let startY = 0;
+  const cancel = () => { clearTimeout(timer); timer = null; };
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== undefined && e.button !== 0) return;
+    if (canFire && !canFire()) return;
+    startX = e.clientX; startY = e.clientY;
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      el.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+      }, { capture: true, once: true });
+      $('#searchInput').value = name;
+      toast(`多站搜索：${name}`, 2000);
+      doSearch();
+    }, 600);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (timer && (Math.abs(e.clientX - startX) > 10
+      || Math.abs(e.clientY - startY) > 10)) cancel();
+  });
+  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) =>
+    el.addEventListener(ev, cancel));
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+}
 function bindCards(container, list, siteKey, siteName) {
   container.querySelectorAll('.card').forEach((el, i) => {
     el.addEventListener('click', () => openDetail(siteKey, list[i]));
+    bindLongPressSearch(el, list[i] && list[i].name);
     bindCardHover(el, siteKey, list[i]);
     bindPosterFallback(el, list[i], siteKey);
   });
@@ -747,6 +779,7 @@ function renderGrid(list, append) {
     grid.insertAdjacentHTML('beforeend', slice.map((v, j) => cardHtml(v, '', baseIndex + i + j)).join(''));
     [...grid.children].slice(start).forEach((el, j) => {
       el.addEventListener('click', () => (state.tmdbMode ? openTmdbCard(slice[j]) : openDetail(state.siteKey, slice[j])));
+      bindLongPressSearch(el, slice[j] && slice[j].name);
       if (!state.tmdbMode) bindCardHover(el, state.siteKey, slice[j]);
       bindPosterFallback(el, slice[j], state.tmdbMode ? '' : state.siteKey);
     });
@@ -1235,9 +1268,9 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         maxLoadingDelay: 4,
         liveSyncDurationCount: 3,
         liveMaxLatencyDurationCount: 6,
-        fragLoadingMaxRetry: 3,
-        fragLoadingRetryDelay: 300,
-        fragLoadingMaxRetryTimeout: 4000,
+        fragLoadingMaxRetry: 6,
+        fragLoadingRetryDelay: 1000,
+        fragLoadingMaxRetryTimeout: 8000,
         manifestLoadingMaxRetry: 2,
         levelLoadingMaxRetry: 4,
         nudgeMaxRetry: 5,
@@ -1261,7 +1294,8 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
           // 进度才恢复）：已出画时限流重连分片，别等看门狗阶梯
           if (video.videoWidth > 0
             && /frag|level|manifest/i.test(String(data.details || ''))
-            && Date.now() - lastFragRecoverAt > 5000) {
+            && (video.paused || bufferedAhead(video) > 2)
+            && Date.now() - lastFragRecoverAt > 15000) {
             lastFragRecoverAt = Date.now();
             try { hls.startLoad(); } catch (_) {}
           }
@@ -1311,7 +1345,7 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
       video.onerror = () => {
         if (video.videoWidth === 0) { fail('error'); return; }
         // 已出画后代理断连等错误：回拨看门狗起表，立刻走恢复阶梯
-        if (wantPlaying && !stallSince) stallSince = Date.now() - 3000;
+        if (wantPlaying && !stallSince) stallSince = Date.now() - 6000;
       };
       tryPlay(video);
     }
@@ -1338,31 +1372,41 @@ function prefetchPlayResolves(sourceIndex, epIndex) {
   const vod = state.detail;
   if (!vod) return;
   const run = () => {
+    // 只预解析下一集，备线不预解析：spider 解析抢带宽/起子进程，
+    // 播放刚起步时最容易把缓冲打断（频繁卡恢复的一因）
     const src = vod.playSources[sourceIndex];
     const nextEp = src && src.episodes[epIndex + 1];
     if (nextEp) resolvePlay(state.detailSiteKey, src.name, nextEp.id).catch(() => {});
-    const alt = vod.playSources.find((s2, i) => i !== sourceIndex
-      && s2.episodes.length > epIndex);
-    if (alt) resolvePlay(state.detailSiteKey, alt.name, alt.episodes[epIndex].id).catch(() => {});
   };
-  if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 3000 });
-  else setTimeout(run, 1500);
+  if (window.requestIdleCallback) requestIdleCallback(run, { timeout: 10000 });
+  else setTimeout(run, 6000);
 }
 // 卡顿自动恢复（Gong 真机：播着播着突然停住不动，手动拉一下进度
 // 就能播——流没死，是缓冲/解码卡住）。旧看门狗三个盲区：①video
 // 被策略/解码暂停时 paused=true 直接跳过，永远不恢复；②readyState>=3
 // 或 ahead>2 就重置计时，画面冻住但缓冲还在时永不触发；③网盘/转码
 // 只写了「不换线」却没有任何恢复动作，停在那里等用户拉进度。
-// 新阶梯（同线优先，换线最后）：3 秒重连分片+续播 → 7 秒微 seek
-// （模拟手动拉进度，冲掉卡住的解码/缓冲点）→ 12 秒同地址重挂 →
-// 20 秒同线重新解析续播 → 30 秒才换线。用户手动暂停不恢复：
+// 新阶梯（同线优先，换线最后）：6 秒重连分片+续播 → 12 秒微 seek
+// （模拟手动拉进度，冲掉卡住的解码/缓冲点）→ 25 秒同地址重挂 →
+// 40 秒同线重新解析续播 → 55 秒才换线。用户手动暂停不恢复：
 // wantPlaying 只由用户开关/起播成功置位，系统暂停不清除。
+// 灵敏度（2027-01-01 Gong：以前流畅、现在频繁卡住恢复）：旧阶梯
+// 3 秒就 startLoad+降码率+弹提示，正常网络缓冲被打断成真卡、越恢复
+// 越卡。网络缓冲（没缓冲、没被暂停）hls.js 自己在拉，不干预不提示；
+// 只有解码冻住（有缓冲却不动/被系统暂停）才动手。
 let wantPlaying = false;
 let stallSince = 0;
 let stallStage = 0;
 let stallLastTime = -1;
 let stallRecoveringUntil = 0;
 let lastStallSwitchAt = 0;
+// 同一点循环防护（Gong 真机：同一时间点动一下卡一下重复动作）：
+// 恢复后只推进一两秒又冻在原地，不算恢复成功——不重置阶梯，
+// 下次冻住直接升下一级；重挂/重新解析/换线跳过坏点 3 秒，
+// 微 seek 只往前跳绝不回退，免得拨回同一处无限循环。
+let stallAnchorTime = -1;
+let stallAnchorAt = 0;
+let stallRepeat = 0;
 function userTogglePlay(video) {
   if (video.paused) { wantPlaying = true; video.play().catch(() => {}); }
   else { wantPlaying = false; video.pause(); }
@@ -1377,11 +1421,25 @@ function resetStall() {
   if (stallStage > 0) stallHint('');
   stallSince = 0; stallStage = 0;
 }
+function bufferedAhead(video) {
+  let ahead = 0;
+  try {
+    for (let i = 0; i < video.buffered.length; i++) {
+      if (video.buffered.start(i) <= video.currentTime + 0.5) {
+        ahead = Math.max(ahead, video.buffered.end(i) - video.currentTime);
+      }
+    }
+  } catch (_) {}
+  return ahead;
+}
 async function recoverStall(video, stage) {
-  const at = Math.max(0, Math.floor(video.currentTime || 0));
+  const at = Math.max(0, Math.floor(video.currentTime || 0))
+    + (stage >= 3 && stallRepeat >= 1 ? 3 : 0); // 同点复卡跳过坏点
   if (stage === 1) {
-    // 重连分片：HLS 重新拉流（代理断连/分片失败后 hls.js 可能停住
-    // 不再请求），FLV 重新 load；同时把被暂停的 video 续上
+    // 网络缓冲（没缓冲、没被暂停）hls.js 自己在拉分片：不 startLoad
+    // 打断它、不降码率、不弹提示，等它自己缓过来（旧版频繁恢复主因）
+    if (!video.paused && bufferedAhead(video) <= 1.5) return;
+    // 解码冻住：重连分片 + 把被暂停的 video 续上
     stallHint('卡住了，正在恢复…');
     if (typeof hls !== 'undefined' && hls) { try { hls.startLoad(); } catch (_) {} }
     if (typeof flvPlayer !== 'undefined' && flvPlayer) { try { flvPlayer.load(); } catch (_) {} }
@@ -1389,20 +1447,14 @@ async function recoverStall(video, stage) {
     return;
   }
   if (stage === 2) {
-    // 微 seek：手动拉进度能播就自动拉一下。前面有缓冲就往前跳 1 秒
-    // 越过卡点，没有就退 1 秒让解码器从缓冲里重新出画
-    let ahead = 0;
+    // 微 seek 只在前面有缓冲时往前跳 1 秒越过卡点；没缓冲是网络问题，
+    // 退 seek 只会重新缓冲更卡，不动，等下一阶梯
+    const ahead = bufferedAhead(video);
+    if (ahead <= 3 && !video.paused) return;
+    stallHint('卡住了，正在恢复…');
     try {
-      for (let i = 0; i < video.buffered.length; i++) {
-        if (video.buffered.start(i) <= video.currentTime + 0.5) {
-          ahead = Math.max(ahead, video.buffered.end(i) - video.currentTime);
-        }
-      }
-    } catch (_) {}
-    try {
-      video.currentTime = ahead > 3
-        ? video.currentTime + 1
-        : Math.max(0, video.currentTime - 1);
+      // 只往前跳越过卡点，绝不回退（回退会拨回同一处循环卡）
+      if (ahead > 3) video.currentTime = video.currentTime + 1;
     } catch (_) {}
     stallLastTime = video.currentTime; // seek 跳变不算推进，别重置阶梯
     if (typeof hls !== 'undefined' && hls) { try { hls.startLoad(); } catch (_) {} }
@@ -1412,7 +1464,7 @@ async function recoverStall(video, stage) {
   if (stage === 3) {
     // 同地址重挂：代理连接死了/转码流停滞时，旧连接等不回来，
     // 用同一地址重新挂播放器续播当前进度（不换线、不重新解析）
-    stallRecoveringUntil = Date.now() + 15000;
+    stallRecoveringUntil = Date.now() + 20000;
     const stream = state.currentStream;
     if (stream && stream.url) {
       const r = await attachPlayer(video, stream.url, stream.kind, false, true, true, at);
@@ -1420,7 +1472,7 @@ async function recoverStall(video, stage) {
     }
     // 重挂失败直接进下一阶梯，别再干等
     stallRecoveringUntil = 0;
-    stallSince = Date.now() - 20000;
+    stallSince = Date.now() - 40000;
     return;
   }
   if (stage === 4) {
@@ -1432,7 +1484,7 @@ async function recoverStall(video, stage) {
     const ok = await playEpisode(state.sourceIndex, state.epIndex, new Set(), at, []);
     stallRecoveringUntil = 0;
     if (ok) { resetStall(); return; }
-    stallSince = Date.now() - 30000;
+    stallSince = Date.now() - 55000;
     return;
   }
   // stage 5：同线手段用尽才换线；没备线就重置阶梯周期重试同线，
@@ -1454,38 +1506,65 @@ setInterval(() => {
   if (!video || video.ended || !state.detail
     || state.epIndex < 0 || !wantPlaying
     || state.activePlayKey !== state.currentPlayKey) {
-    stallSince = 0; stallStage = 0; stallLastTime = -1; return;
+    stallSince = 0; stallStage = 0; stallLastTime = -1;
+    stallAnchorTime = -1; stallRepeat = 0; return;
   }
-  if (video.seeking) { stallSince = 0; stallStage = 0; stallLastTime = video.currentTime; return; }
+  if (video.seeking) {
+    // 用户自己拉进度：新位置重新算，不带旧锚点
+    stallSince = 0; stallStage = 0; stallLastTime = video.currentTime;
+    stallAnchorTime = -1; stallRepeat = 0; return;
+  }
   if (Date.now() < stallRecoveringUntil) { stallLastTime = video.currentTime; return; }
   // 只认时间推进：在播（哪怕缓冲薄、readyState 低）就不干预；
   // 时间冻住就是卡住，readyState/缓冲再高也不算在播
   const advancing = stallLastTime >= 0
     && video.currentTime > stallLastTime + 0.1;
   stallLastTime = video.currentTime;
-  if (advancing) { resetStall(); return; }
+  if (advancing) {
+    // 只在锚点附近蹭一两秒不算恢复：保留阶梯等级，下次冻住升级；
+    // 真正推进离开锚点 5 秒以上才清零
+    if (stallAnchorTime >= 0
+      && Math.abs(video.currentTime - stallAnchorTime) <= 4
+      && Date.now() - stallAnchorAt < 90000) {
+      stallSince = 0;
+      if (stallStage > 0) stallHint('');
+    } else {
+      stallAnchorTime = -1; stallRepeat = 0;
+      resetStall();
+    }
+    return;
+  }
   // 真近结尾（3 秒内）等 ended 自动下一集，别恢复动作抢戏
   if (Number.isFinite(video.duration) && video.duration > 0
     && video.duration - video.currentTime < 3) { resetStall(); return; }
-  if (!stallSince) { stallSince = Date.now(); return; }
+  const thresholds = [6000, 12000, 25000, 40000, 55000];
+  if (!stallSince) {
+    if (stallAnchorTime >= 0
+      && Math.abs(video.currentTime - stallAnchorTime) <= 4
+      && Date.now() - stallAnchorAt < 90000) {
+      // 同一点又冻住：记复卡，阶梯不从头走，2 秒后直接升下一级
+      stallRepeat += 1;
+      stallAnchorAt = Date.now();
+      const next = thresholds[Math.min(stallStage, thresholds.length - 1)];
+      stallSince = Date.now() - Math.max(0, next - 2000);
+    } else {
+      stallAnchorTime = video.currentTime;
+      stallAnchorAt = Date.now();
+      stallRepeat = 0;
+      stallStage = 0;
+      stallSince = Date.now();
+    }
+    return;
+  }
   const waited = Date.now() - stallSince;
-  const thresholds = [3000, 7000, 12000, 20000, 30000];
   if (stallStage < thresholds.length && waited >= thresholds[stallStage]) {
     stallStage += 1;
-    // 多码率先降一档伴随第一阶梯，弱网少卡
-    if (stallStage === 1 && typeof hls !== 'undefined' && hls && hls.levels
-      && hls.levels.length > 1 && hls.currentLevel > 0) {
-      hls.nextLevel = hls.currentLevel - 1;
-    }
+    // 不再自动降码率：ABR 自己会调，手动降档+startLoad 只会打断缓冲
     recoverStall(video, stallStage).catch(() => {});
   }
 }, 1000);
-// waiting/stalled 提前起表，不用等轮询发现；playing 清表
-['waiting', 'stalled'].forEach((ev) => $('#player').addEventListener(ev, () => {
-  if (wantPlaying && state.activePlayKey === state.currentPlayKey && !stallSince) {
-    stallSince = Date.now();
-  }
-}));
+// waiting/stalled 不提前起表：正常缓冲/seek 都触发，提前起表让阶梯
+// 对没真卡的缓冲也动手；1 秒轮询发现冻住足够。playing 清表。
 $('#player').addEventListener('playing', () => { wantPlaying = true; resetStall(); });
 
 async function playEpisode(sourceIndex, epIndex, triedSources = new Set(), startAt = 0, failReasons = []) {
@@ -2276,6 +2355,8 @@ function renderSaved(view) {
       list[i].picBadDimension = true;
       scheduleHistoryPosterChecks(visibleSaved(state.history));
     } : null);
+    bindLongPressSearch(el, list[i] && list[i].name,
+      () => !(view === 'history' && historySelectMode));
     el.addEventListener('click', () => {
       if (view === 'history' && historySelectMode) {
         const key = historyKey(list[i]);
