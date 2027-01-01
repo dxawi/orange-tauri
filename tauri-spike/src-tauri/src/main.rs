@@ -35,6 +35,9 @@ enum Role {
     Main,
     Browse,
     Mini,
+    /// 停播隐藏待复用（永不销毁窗口：销毁 main 或销毁调用者自己
+    /// 都会闪退，v0.2.9 真机实测。双窗口只换角色循环复用）。
+    Spare,
 }
 
 #[derive(Clone)]
@@ -56,6 +59,7 @@ struct Shell {
     quit_acks: AtomicU32,
     quitting: AtomicBool,
     sniffing: AtomicBool,
+    transitioning: AtomicBool,
 }
 
 fn role_of(shell: &Shell, label: &str) -> Role {
@@ -198,6 +202,24 @@ fn url_encode(s: &str) -> String {
     out
 }
 
+/// 另一个应用窗口（main/browse 二选一，排除嗅探窗与调用者自己）。
+fn other_window(app: &AppHandle, caller: &str) -> Option<WebviewWindow> {
+    ["main", "browse"]
+        .iter()
+        .filter(|l| **l != caller)
+        .find_map(|l| app.get_webview_window(l))
+}
+
+/// 把窗口停播隐藏待复用，绝不销毁（销毁 main/调用者 = 闪退）。
+fn park_window(shell: &Shell, w: &WebviewWindow) {
+    set_role(shell, w.label(), Role::Spare);
+    let _ = w.set_always_on_top(false);
+    if w.is_fullscreen().unwrap_or(false) {
+        let _ = w.set_fullscreen(false);
+    }
+    let _ = w.hide();
+}
+
 /// 主播放器直接变小窗：先开浏览窗口占原位置，再把当前窗口缩成
 /// 置顶小窗（同一 video 继续播）。对齐正式版 becomeDesktopMini。
 /// 必须 async：Windows 上在同步命令里建 WebviewWindow 会死锁/
@@ -213,7 +235,22 @@ async fn become_mini(
     if role_of(&shell, &label) == Role::Mini {
         return Ok(true);
     }
-    let saved = logical_pos_size(&window);
+    if shell.transitioning.swap(true, Ordering::SeqCst) {
+        return Ok(false);
+    }
+    let result = become_mini_inner(&app, &window, &shell, &target).await;
+    shell.transitioning.store(false, Ordering::SeqCst);
+    result
+}
+
+async fn become_mini_inner(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    shell: &Shell,
+    target: &serde_json::Value,
+) -> Result<bool, String> {
+    let label = window.label().to_string();
+    let saved = logical_pos_size(window);
     let was_maximized = window.is_maximized().unwrap_or(false);
     {
         let mut wins = shell.wins.lock().unwrap();
@@ -236,44 +273,73 @@ async fn become_mini(
     if was_maximized {
         let _ = window.unmaximize();
     }
-    // 浏览窗口（已有就先关掉重开，目标页每次不同）
-    if let Some(old) = app.get_webview_window("browse") {
-        set_programmatic_close(&shell, "browse");
-        let _ = old.destroy();
-        // 等旧标签释放再重建同名窗口，避免 build 因标签占用失败
-        for _ in 0..20 {
-            if app.get_webview_window("browse").is_none() { break; }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
+    // 浏览窗口：复用另一个窗口（可能是隐藏待复用的旧小窗），
+    // 绝不销毁——接管播放后调用者本身就是 "browse"，旧逻辑
+    // destroy("browse") 等于销毁自己，再点小窗必闪退（真机实测）。
     let (bw, bh) = saved.map(|(_, s)| s).unwrap_or((1280.0, 820.0));
-    let query = browse_query(&target);
-    let init_script = if query.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "try {{ history.replaceState(null, '', location.pathname + '?{query}'); }} catch (e) {{}}"
-        )
+    let query = browse_query(target);
+    let browse = match other_window(app, &label) {
+        Some(w) => {
+            let _ = w.set_always_on_top(false);
+            let _ = w.set_title("一个橙子");
+            let _ = w.set_min_size(Some(LogicalSize::new(960.0, 600.0)));
+            let _ = w.set_max_size::<LogicalSize<f64>>(None);
+            if w.is_fullscreen().unwrap_or(false) {
+                let _ = w.set_fullscreen(false);
+            }
+            if was_maximized {
+                let _ = w.maximize();
+            } else {
+                let _ = w.unmaximize();
+                let _ = w.set_size(LogicalSize::new(bw.max(960.0), bh.max(600.0)));
+                if let Some(((x, y), _)) = saved {
+                    let _ = w.set_position(LogicalPosition::new(x, y));
+                }
+            }
+            if w.is_minimized().unwrap_or(false) {
+                let _ = w.unminimize();
+            }
+            // 重载到目标页，清掉旧小窗/播放 UI 状态
+            let nav = if query.is_empty() {
+                "location.href = location.pathname;".to_string()
+            } else {
+                format!("location.href = location.pathname + '?{query}';")
+            };
+            let _ = w.eval(&nav);
+            let _ = w.show();
+            w
+        }
+        None => {
+            let new_label = if label == "browse" { "main" } else { "browse" };
+            let init_script = if query.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "try {{ history.replaceState(null, '', location.pathname + '?{query}'); }} catch (e) {{}}"
+                )
+            };
+            let mut builder = WebviewWindowBuilder::new(
+                app,
+                new_label,
+                WebviewUrl::App("app/index.html".into()),
+            )
+            .initialization_script(&init_script)
+            .title("一个橙子")
+            .inner_size(bw.max(960.0), bh.max(600.0))
+            .min_inner_size(960.0, 600.0)
+            .decorations(false)
+            .resizable(true);
+            if let Some(((x, y), _)) = saved {
+                builder = builder.position(x, y);
+            }
+            let w = builder.build().map_err(|e| e.to_string())?;
+            if was_maximized {
+                let _ = w.maximize();
+            }
+            w
+        }
     };
-    let mut builder = WebviewWindowBuilder::new(
-        &app,
-        "browse",
-        WebviewUrl::App("app/index.html".into()),
-    )
-    .initialization_script(&init_script)
-    .title("一个橙子")
-    .inner_size(bw.max(960.0), bh.max(600.0))
-    .min_inner_size(960.0, 600.0)
-    .decorations(false)
-    .resizable(true);
-    if let Some(((x, y), _)) = saved {
-        builder = builder.position(x, y);
-    }
-    let browse = builder.build().map_err(|e| e.to_string())?;
-    set_role(&shell, "browse", Role::Browse);
-    if was_maximized {
-        let _ = browse.maximize();
-    }
+    set_role(shell, browse.label(), Role::Browse);
     // 当前窗口缩成小窗
     let _ = window.set_title("一个橙子小窗");
     let _ = window.set_min_size(Some(LogicalSize::new(280.0, 158.0)));
@@ -304,12 +370,6 @@ async fn become_mini(
     Ok(true)
 }
 
-fn set_programmatic_close(shell: &Shell, label: &str) {
-    if let Some(rec) = shell.wins.lock().unwrap().get_mut(label) {
-        rec.programmatic_close = true;
-    }
-}
-
 /// 小窗返回：关浏览窗口，播放窗口恢复原大小/位置/最大化。
 #[tauri::command]
 fn return_from_mini(
@@ -322,9 +382,8 @@ fn return_from_mini(
         return Ok(false);
     }
     remember_mini(&app, &shell, &window);
-    if let Some(browse) = app.get_webview_window("browse") {
-        set_programmatic_close(&shell, "browse");
-        let _ = browse.close();
+    if let Some(other) = other_window(&app, &label) {
+        park_window(&shell, &other);
     }
     let (saved_pos, saved_size, was_maximized) = {
         let mut wins = shell.wins.lock().unwrap();
@@ -362,10 +421,18 @@ fn return_from_mini(
 }
 
 #[tauri::command]
-fn close_mini_self(window: WebviewWindow, shell: State<'_, Shell>) -> Result<bool, String> {
-    // 只关小窗自己，浏览窗口保留（角色 Mini 时 close 不触发全退）
+fn close_mini_self(
+    app: AppHandle,
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+) -> Result<bool, String> {
+    // 只隐藏小窗自己待复用，浏览窗口保留；销毁窗口会闪退
     if role_of(&shell, window.label()) == Role::Mini {
-        window.close().map_err(|e| e.to_string())?;
+        if other_window(&app, window.label()).is_some() {
+            park_window(&shell, &window);
+        } else {
+            quit_whole_app(&app);
+        }
         Ok(true)
     } else {
         Ok(false)
@@ -491,10 +558,11 @@ async fn claim_playback(
         while Instant::now() < deadline && !shell.claim_acked.load(Ordering::SeqCst) {
             tokio_sleep(50).await;
         }
+        // 隐藏待复用，绝不关闭：小窗多半是 "main"，关掉它
+        // 整个 App 跟着闪退（v0.2.9 真机：小窗下点新片播放闪退）
         if let Some(w) = app.get_webview_window(&label) {
-            let _ = w.close();
+            park_window(&shell, &w);
         }
-        shell.wins.lock().unwrap().remove(&label);
     }
     Ok(true)
 }
@@ -584,8 +652,11 @@ fn window_control(
             }
         }
         "close" => {
-            if role_of(&shell, window.label()) == Role::Mini {
-                window.close()
+            if role_of(&shell, window.label()) == Role::Mini
+                && other_window(&app, window.label()).is_some()
+            {
+                park_window(&shell, &window);
+                Ok(())
             } else {
                 quit_whole_app(&app);
                 Ok(())
@@ -1022,7 +1093,18 @@ fn main() {
                         .get(&label)
                         .map(|r| (r.role, r.programmatic_close))
                         .unwrap_or((Role::Main, false));
-                    if role != Role::Mini && !programmatic
+                    if role == Role::Mini || role == Role::Spare {
+                        // 小窗被 Alt+F4 等关掉 = 隐藏待复用，销毁会闪退
+                        api.prevent_close();
+                        if let Some(w) = app.get_webview_window(&label) {
+                            let _ = app.emit_to(
+                                EventTarget::webview_window(&label),
+                                "stop-for-claim",
+                                (),
+                            );
+                            park_window(&shell, &w);
+                        }
+                    } else if !programmatic
                         && !shell.quitting.load(Ordering::SeqCst)
                     {
                         api.prevent_close();
