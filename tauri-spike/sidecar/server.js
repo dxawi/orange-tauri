@@ -464,8 +464,100 @@ const siteIsWarm = (site) => {
 };
 let latestSearchToken = 0;
 
-// ---------- TMDB（无隐藏窗口：直抓公开页，失败回退落盘缓存） ----------
+// ---------- TMDB（多通道竞速：自有镜像/直连/通用代理，失败回退缓存） ----------
+// 2027-01-01 Gong 真机国内抓取失败。通道实测：浏览器 UA 直连被
+// Cloudflare 拦（403），okhttp UA 直连通；自有域名 www.100km.top
+// /api/tmdb 镜像（Vercel 中转）通且带 6 小时 CDN 缓存；allorigins
+// 通用代理兜底。任一通道解析出列表即胜出；全失败回退上次成功
+// 缓存，再不行用内置快照，永不白屏报错。海报走 proxy.js 的
+// weserv/wsrv 图片代理回退。
 const tmdbCacheFile = () => path.join(userData, 'tmdb-cache.json');
+let tmdbSeed = null;
+function loadTmdbSeed() {
+  if (tmdbSeed) return tmdbSeed;
+  for (const p of [path.join(__dirname, 'src', 'tmdb-seed.json'),
+    path.join(__dirname, '..', '..', 'windows', 'src', 'tmdb-seed.json')]) {
+    try { tmdbSeed = JSON.parse(fs.readFileSync(p, 'utf8')); return tmdbSeed; } catch (_) {}
+  }
+  tmdbSeed = { categories: {} };
+  return tmdbSeed;
+}
+function parseTmdbHtml(html) {
+  const cheerio = require('cheerio');
+  const $ = cheerio.load(html);
+  const raw = [];
+  $('a[href^="/movie/"], a[href^="/tv/"]').each((_, a) => {
+    const href = $(a).attr('href') || '';
+    const m = href.match(/^\/(movie|tv)\/(\d+)/);
+    if (!m) return;
+    let card = $(a);
+    for (let i = 0; i < 6 && card.parent().length; i++) {
+      card = card.parent();
+      if (card.find('img.poster').length && card.find('h2').length) break;
+    }
+    const img = card.find('img.poster, img').first();
+    const name = (card.find('h2').first().text() || img.attr('alt') || '').trim();
+    if (!img.length || !name) return;
+    const src = (img.attr('srcset') || '').split(',').pop()?.trim().split(' ')[0]
+      || img.attr('data-src') || img.attr('src') || '';
+    raw.push({
+      tmdbId: m[2], mediaType: m[1], name, pic: src,
+      date: card.find('.release_date, .content p, p').first().text().trim(),
+      percent: Number(card.find('.user_score_chart').attr('data-percent') || 0),
+    });
+  });
+  return normalizeTmdbItems(raw);
+}
+function tmdbChannels(category) {
+  const pathOnly = new URL(category.url).pathname;
+  const mirror = (host) =>
+    `https://${host}/api/tmdb?path=${encodeURIComponent(pathOnly)}`;
+  return [
+    { url: mirror('www.100km.top'), ua: 'okhttp/3.12.0' },
+    { url: category.url, ua: 'okhttp/3.12.0' },
+    { url: mirror('100km.top'), ua: 'okhttp/3.12.0' },
+    { url: category.url.replace('www.themoviedb.org', 'tmdb.org'), ua: 'okhttp/3.12.0' },
+    { url: category.url, ua: UA },
+    { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(category.url)}`, ua: 'okhttp/3.12.0' },
+  ];
+}
+async function fetchTmdbList(category) {
+  const channels = tmdbChannels(category);
+  return new Promise((resolve, reject) => {
+    let settled = false; let failures = 0; let lastErr = null;
+    const controllers = new Set();
+    const finish = (fn, v) => {
+      if (settled) return; settled = true;
+      for (const c of controllers) { try { c.abort(); } catch (_) {} }
+      fn(v);
+    };
+    channels.forEach((ch, i) => {
+      setTimeout(async () => {
+        if (settled) return;
+        const controller = new AbortController();
+        controllers.add(controller);
+        try {
+          const res = await fetch(ch.url, {
+            headers: { 'User-Agent': ch.ua, 'Accept-Language': 'zh-CN' },
+            redirect: 'follow',
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const list = parseTmdbHtml(await res.text());
+          if (list.length < 5) throw new Error('解析为空');
+          finish(resolve, list);
+        } catch (e) {
+          failures += 1;
+          if (!/abort/i.test(String(e && e.message || e))) lastErr = e;
+          if (failures >= channels.length) {
+            finish(reject, lastErr || new Error('TMDB 推荐抓取失败，稍后再试'));
+          }
+        } finally { controllers.delete(controller); }
+      }, i * 800);
+    });
+  });
+}
+const tmdbRefreshing = new Set();
 async function tmdbHome(categoryId) {
   const category = tmdbCategory(categoryId);
   let cache = {};
@@ -475,42 +567,25 @@ async function tmdbHome(categoryId) {
     categories: TMDB_CATEGORIES, categoryId: category.id,
     list: list.map((v) => withPosterProxy({ ...v }, null)),
   });
-  if (hit && Date.now() - hit.at < 6 * 3600 * 1000 && hit.list?.length) {
+  const refresh = async () => {
+    const list = await fetchTmdbList(category);
+    cache[category.id] = { at: Date.now(), list };
+    fs.writeFile(tmdbCacheFile(), JSON.stringify(cache), () => {});
+    return list;
+  };
+  if (hit?.list?.length) {
+    // 有缓存先展示（哪怕过期），后台刷新，下次打开是新的，不白屏等
+    if (Date.now() - hit.at >= 6 * 3600 * 1000 && !tmdbRefreshing.has(category.id)) {
+      tmdbRefreshing.add(category.id);
+      refresh().catch(() => {}).finally(() => tmdbRefreshing.delete(category.id));
+    }
     return payload(hit.list);
   }
   try {
-    const html = await fetchText(category.url,
-      { headers: { 'User-Agent': UA }, timeoutMs: 12000 });
-    const cheerio = require('cheerio');
-    const $ = cheerio.load(html);
-    const raw = [];
-    $('a[href^="/movie/"], a[href^="/tv/"]').each((_, a) => {
-      const href = $(a).attr('href') || '';
-      const m = href.match(/^\/(movie|tv)\/(\d+)/);
-      if (!m) return;
-      let card = $(a);
-      for (let i = 0; i < 6 && card.parent().length; i++) {
-        card = card.parent();
-        if (card.find('img.poster').length && card.find('h2').length) break;
-      }
-      const img = card.find('img.poster, img').first();
-      const name = (card.find('h2').first().text() || img.attr('alt') || '').trim();
-      if (!img.length || !name) return;
-      const src = (img.attr('srcset') || '').split(',').pop()?.trim().split(' ')[0]
-        || img.attr('data-src') || img.attr('src') || '';
-      raw.push({
-        tmdbId: m[2], mediaType: m[1], name, pic: src,
-        date: card.find('.release_date, .content p, p').first().text().trim(),
-        percent: Number(card.find('.user_score_chart').attr('data-percent') || 0),
-      });
-    });
-    const list = normalizeTmdbItems(raw);
-    if (!list.length) throw new Error('TMDB 推荐抓取失败，稍后再试');
-    cache[category.id] = { at: Date.now(), list };
-    fs.writeFile(tmdbCacheFile(), JSON.stringify(cache), () => {});
-    return payload(list);
+    return payload(await refresh());
   } catch (e) {
-    if (hit?.list?.length) return payload(hit.list);
+    const seed = loadTmdbSeed().categories?.[category.id];
+    if (seed?.length) return payload(seed);
     throw e;
   }
 }
@@ -519,7 +594,7 @@ async function tmdbHome(categoryId) {
 // 当前版本由壳经 ORANGE_VERSION 注入；最新版查正式仓安装包资产的
 // 日期/大小，下载失败时回退 orange-tauri 测试包资产。下载复用多通道分段逻辑
 // （测速/续传/校验），进度经事件队列推界面。
-const CURRENT_VERSION = process.env.ORANGE_VERSION || '1.0.1';
+const CURRENT_VERSION = process.env.ORANGE_VERSION || '1.0.4';
 const UPDATE_RELEASE_BASE =
   'https://github.com/dxawi/orange-releases/releases/download/windows-latest/';
 const UPDATE_FALLBACK_BASE =

@@ -27,7 +27,7 @@ function githubMirrorCandidates(url) {
   // 解出内嵌的 raw/github 地址再生成镜像，代理本身 404 时还有别的路
   // （2026-12-25 瓜子APP：ghproxy 里 drpy2.min.js 404 Unexpected token）。
   let inner = u;
-  const proxied = u.match(/^https?:\/\/[^/]+\/(https?:\/\/(?:raw\.githubusercontent\.com|github\.com)\/.+)$/i);
+  const proxied = u.match(/^https?:\/\/[^/]+\/(https?:\/\/(?:raw\.githubusercontent\.com|gist\.githubusercontent\.com|github\.com)\/.+)$/i);
   if (proxied) inner = proxied[1];
   let m = inner.match(/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/i)
     || inner.match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:raw|blob)\/([^/]+)\/(.+)$/i);
@@ -44,6 +44,20 @@ function githubMirrorCandidates(url) {
       add(`https://gh.nny.de5.net/${raw}`);
       add(raw);
       addDepsStripped(add, owner, repo, branch, path);
+      return out;
+    }
+    // GitHub release/仓库压缩包/gist：jsdelivr 用不了，走 gh 代理前缀
+    // 竞速（2027-01-01 Gong：配置很多是 GitHub 的，用户填原地址即可，
+    // 不用自己拼代理；蜘蛛 jar 同理走 fetchBytes/fetchText 这里）
+    if (/^https:\/\/github\.com\/[^/]+\/[^/]+\/(?:releases\/download|archive)\//i.test(inner)
+      || /^https:\/\/gist\.githubusercontent\.com\//i.test(inner)) {
+      add(`https://gh-proxy.org/${inner}`);
+      add(`https://gh-proxy.com/${inner}`);
+      add(`https://ghproxy.net/${inner}`);
+      add(`https://mirror.ghproxy.com/${inner}`);
+      add(`https://gh.nny.de5.net/${inner}`);
+      add(inner);
+      add(u);
       return out;
     }
     return [u];

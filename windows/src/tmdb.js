@@ -6,7 +6,7 @@
 const TMDB_CATEGORIES = [
   { id: 'movie', name: '热门电影', url: 'https://www.themoviedb.org/movie?language=zh-CN' },
   { id: 'tv', name: '热门剧集', url: 'https://www.themoviedb.org/tv?language=zh-CN' },
-  { id: 'trending', name: '本周热门', url: 'https://www.themoviedb.org/trending/all/week?language=zh-CN' },
+  { id: 'trending', name: '本周热门', url: 'https://www.themoviedb.org/discover/movie?language=zh-CN&sort_by=popularity.desc' },
 ];
 
 function tmdbCategory(id) {

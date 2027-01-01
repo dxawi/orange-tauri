@@ -361,13 +361,28 @@
     '{color:var(--orange-deep);border-color:var(--orange);transform:none}',
     '.field input{background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:none}',
     '.field input:focus{border-color:var(--orange);box-shadow:0 0 0 3px rgba(242,109,33,.14)}',
+    // 站点下拉在顶栏拖拽区内：不设 no-drag 时滚轮/拖滚动条被
+    // 窗口拖动吃掉，列表拉不下来（Gong 2027-01-01 截图）
     '.site-panel{border:1px solid var(--line);border-radius:12px;',
-    'box-shadow:0 12px 32px rgba(60,45,25,.14)}',
+    'box-shadow:0 12px 32px rgba(60,45,25,.14);-webkit-app-region:no-drag;',
+    'max-height:min(520px,72vh);overflow-y:auto;overscroll-behavior:contain;',
+    'scrollbar-width:thin}',
+    '.site-panel::-webkit-scrollbar{width:10px}',
+    '.search-panel{-webkit-app-region:no-drag;overscroll-behavior:contain}',
     '*::-webkit-scrollbar-thumb{background:rgba(150,135,115,.35);background-clip:content-box}',
     '*::-webkit-scrollbar-thumb:hover{background:rgba(242,109,33,.5);background-clip:content-box}',
     '@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}',
   ].join('');
   document.head.appendChild(style);
+
+  // 下拉列表滚轮手动接管：捕获阶段直接滚面板，防拖拽区/父级吞滚轮
+  document.addEventListener('wheel', function (e) {
+    var panel = e.target.closest && e.target.closest('#sitePanel,.search-panel');
+    if (!panel || panel.classList.contains('hidden')) return;
+    panel.scrollTop += e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+    e.preventDefault();
+    e.stopPropagation();
+  }, { passive: false, capture: true });
 
   // 播放器按钮点完移走焦点，空格只暂停/继续不激活按钮、不留焦点框
   document.addEventListener('click', function (e) {
