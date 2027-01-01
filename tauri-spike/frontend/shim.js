@@ -290,6 +290,18 @@
     'body.mini-fullscreen .mini-player .bottom-bar{display:flex!important}',
     'body.mini-fullscreen.desktop-mini .mini-player{cursor:default}',
     'body.mini-fullscreen.desktop-mini .mini-player:not(.show-chrome){cursor:default}',
+    // 全屏控制条显隐不只靠 :fullscreen 伪类（WebView2 窗口全屏/
+    // 小窗全屏时伪类与 fullscreenElement 可能对不上，v0.2.7 真机
+    // 点什么都不出顶部/底部条）：垫片统一管 controls-visible 类，
+    // 类在就强制显、类不在且全屏中就强制藏，盖过 app 的 opacity 规则
+    '.player-wrap.controls-visible .speed-bar,',
+    '.player-wrap.controls-visible .bottom-bar',
+    '{opacity:1!important;pointer-events:auto!important}',
+    '.player-wrap.controls-visible{cursor:default!important}',
+    'body.mini-fullscreen .mini-player .player-wrap:not(.controls-visible) .speed-bar,',
+    'body.mini-fullscreen .mini-player .player-wrap:not(.controls-visible) .bottom-bar',
+    '{opacity:0!important;pointer-events:none!important}',
+    'body.mini-fullscreen .mini-player .player-wrap:not(.controls-visible){cursor:none!important}',
     // 已在小窗里不再显示小窗模式钮
     'body.desktop-mini #miniModeBtn{display:none!important}',
   ].join('');
@@ -304,6 +316,74 @@
       window.orange.exitFullscreenMini();
     }
   }, true);
+
+  // ===== 全屏顶部/底部条同显同藏（Gong 2027-01-01 v0.2.7 真机：
+  // 全屏点什么都不出按钮）。app.js 的唤回只认
+  // document.fullscreenElement：小窗是窗口全屏（fullscreenElement
+  // 为空）唤不回；普通全屏在 WebView2 里事件/伪类也可能对不上。
+  // 垫片在捕获阶段统一听 mousemove/pointermove/click/按键，
+  // 只要在任一种全屏里就显条、停 3 秒藏（选集面板开着/鼠标停在
+  // 条上/暂停时不藏，与旧版定版一致）。空格仍只暂停（垫片空格
+  // 拦截在前，这里只显条不吞键）；Esc 退全屏走浏览器/壳原路。
+  var fsChromeTimer = null;
+  function inAnyFullscreen() {
+    return miniFs || Boolean(document.fullscreenElement);
+  }
+  function showFsChrome() {
+    var wrap = document.querySelector('#playerWrap');
+    if (!wrap) return;
+    wrap.classList.add('controls-visible');
+    clearTimeout(fsChromeTimer);
+    if (!inAnyFullscreen()) return;
+    fsChromeTimer = setTimeout(function hideFsChrome() {
+      var panel = document.querySelector('#fsPanel');
+      var bar = document.querySelector('#speedBar');
+      var bottom = document.querySelector('#bottomBar');
+      var video = document.querySelector('#player');
+      var keep = (panel && !panel.classList.contains('hidden'))
+        || (panel && panel.matches(':hover'))
+        || (bar && bar.matches(':hover'))
+        || (bottom && bottom.matches(':hover'))
+        || (video && video.paused);
+      if (keep && inAnyFullscreen()) {
+        fsChromeTimer = setTimeout(hideFsChrome, 1000);
+        return;
+      }
+      wrap.classList.remove('controls-visible');
+    }, 3000);
+  }
+  ['mousemove', 'pointermove', 'click', 'touchstart'].forEach(function (ev) {
+    document.addEventListener(ev, function () {
+      if (inAnyFullscreen()) showFsChrome();
+    }, true);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (inAnyFullscreen() && e.key !== 'Escape') showFsChrome();
+  }, true);
+  document.addEventListener('fullscreenchange', function () {
+    if (document.fullscreenElement) {
+      // 万一 video 单独全屏（条在全屏元素外永远看不见），换容器全屏
+      var wrap = document.querySelector('#playerWrap');
+      var video = document.querySelector('#player');
+      if (wrap && video && document.fullscreenElement === video) {
+        wrap.requestFullscreen().then(showFsChrome).catch(function () {});
+        return;
+      }
+      showFsChrome();
+    } else if (!miniFs) {
+      clearTimeout(fsChromeTimer);
+      var w = document.querySelector('#playerWrap');
+      if (w) w.classList.remove('controls-visible');
+    }
+  });
+  // 小窗进/退全屏时同步显条（fullscreenMini 切换 miniFs 后调用）
+  var origFullscreenMini = window.orange.fullscreenMini;
+  window.orange.fullscreenMini = function () {
+    return origFullscreenMini().then(function (r) {
+      if (miniFs) showFsChrome();
+      return r;
+    });
+  };
 
   function stopPlaybackLeaving() {
     try { saveProgress(true); } catch (e) {}
