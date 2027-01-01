@@ -312,6 +312,10 @@
     // 全屏 + 播放器 fixed 铺满，条在正常 DOM 层，显隐只认
     // controls-visible / is-paused，盖过 hover 常显与 :fullscreen 规则。
     'body.window-fullscreen{overflow:hidden;background:#000}',
+    // 全屏只留播放器顶部工具条+底部条：App 顶栏（logo/导航/搜索）藏掉。
+    // 播放器 fixed 在详情页层叠上下文内、z-index 再高也压不过顶栏，
+    // 2027-01-01 真机截图顶栏还在画面上，必须 display:none。
+    'body.window-fullscreen #topbar,body.mini-fullscreen #topbar{display:none!important}',
     'body.window-fullscreen #playerWrap{position:fixed!important;inset:0!important;',
     'width:100%!important;height:100%!important;aspect-ratio:auto!important;',
     'border-radius:0!important;z-index:200!important;background:#000!important}',
