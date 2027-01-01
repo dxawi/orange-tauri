@@ -168,7 +168,12 @@ fn sidecar_log(app: &AppHandle, msg: &str) {
     }
 }
 
-fn browse_url(target: &serde_json::Value) -> String {
+/// 浏览窗口目标页参数（view/site/q）。注意：不能把查询串拼进
+/// WebviewUrl::App 的路径——Tauri 资源协议按路径找文件，
+/// "app/index.html?view=home" 找不到文件，窗口白屏（真机已证）。
+/// 改为加载干净路径，再用初始化脚本在页面脚本运行前
+/// history.replaceState 把查询串写回地址栏，app.js 照常读 location.search。
+fn browse_query(target: &serde_json::Value) -> String {
     let mut qs: Vec<String> = Vec::new();
     for key in ["view", "site", "q"] {
         if let Some(v) = target.get(key).and_then(|x| x.as_str()) {
@@ -177,11 +182,7 @@ fn browse_url(target: &serde_json::Value) -> String {
             }
         }
     }
-    if qs.is_empty() {
-        "app/index.html".to_string()
-    } else {
-        format!("app/index.html?{}", qs.join("&"))
-    }
+    qs.join("&")
 }
 
 fn url_encode(s: &str) -> String {
@@ -199,8 +200,10 @@ fn url_encode(s: &str) -> String {
 
 /// 主播放器直接变小窗：先开浏览窗口占原位置，再把当前窗口缩成
 /// 置顶小窗（同一 video 继续播）。对齐正式版 becomeDesktopMini。
+/// 必须 async：Windows 上在同步命令里建 WebviewWindow 会死锁/
+/// 窗口建出来但页面不加载（白屏），嗅探窗同理已是 async。
 #[tauri::command]
-fn become_mini(
+async fn become_mini(
     app: AppHandle,
     window: WebviewWindow,
     shell: State<'_, Shell>,
@@ -236,14 +239,28 @@ fn become_mini(
     // 浏览窗口（已有就先关掉重开，目标页每次不同）
     if let Some(old) = app.get_webview_window("browse") {
         set_programmatic_close(&shell, "browse");
-        let _ = old.close();
+        let _ = old.destroy();
+        // 等旧标签释放再重建同名窗口，避免 build 因标签占用失败
+        for _ in 0..20 {
+            if app.get_webview_window("browse").is_none() { break; }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
     let (bw, bh) = saved.map(|(_, s)| s).unwrap_or((1280.0, 820.0));
+    let query = browse_query(&target);
+    let init_script = if query.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "try {{ history.replaceState(null, '', location.pathname + '?{query}'); }} catch (e) {{}}"
+        )
+    };
     let mut builder = WebviewWindowBuilder::new(
         &app,
         "browse",
-        WebviewUrl::App(browse_url(&target).into()),
+        WebviewUrl::App("app/index.html".into()),
     )
+    .initialization_script(&init_script)
     .title("一个橙子")
     .inner_size(bw.max(960.0), bh.max(600.0))
     .min_inner_size(960.0, 600.0)
