@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.1";
+    private const string AppVersion = "0.6.2";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -91,7 +91,15 @@ public sealed partial class MainWindow : Window
         SetNavSelected(NavHome); // 首页初始橙底白字
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 860));
         Closed += OnClosed;
-        if (Content is FrameworkElement root) root.KeyDown += OnRootKeyDown;
+        if (Content is FrameworkElement root)
+        {
+            // handledEventsToo：焦点在按钮/滑杆/播放面板时按键被控件吃掉，
+            // 普通 KeyDown 收不到 Esc（Gong 真机反馈 Esc 退不了全屏）。
+            root.AddHandler(UIElement.KeyDownEvent,
+                new KeyEventHandler(OnRootKeyDown), true);
+            root.AddHandler(UIElement.PreviewKeyDownEvent,
+                new KeyEventHandler(OnRootKeyDown), true);
+        }
         EpisodePanelScroll.PointerWheelChanged += (_, e) =>
         {
             int d = e.GetCurrentPoint(EpisodePanelScroll).Properties.MouseWheelDelta;
@@ -1159,6 +1167,15 @@ public sealed partial class MainWindow : Window
         // 3 秒无鼠标移动自动藏（OnTick），动一下回来。退出恢复顶栏。
         TopBar.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
         MainArea.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        // 顶部白线：顶栏行高 64 还在 + 标题栏区域残留，全屏时一并收掉
+        TopRow.Height = new GridLength(_fullscreen ? 0 : 64);
+        try
+        {
+            AppWindow.TitleBar.PreferredHeightOption = _fullscreen
+                ? Microsoft.UI.Windowing.TitleBarHeightOption.Collapsed
+                : Microsoft.UI.Windowing.TitleBarHeightOption.Standard;
+        }
+        catch { }
         MovePlayer(_fullscreen);
         SetCaptionDark(_fullscreen);
         PlayerTopBar.Visibility = Visibility.Visible;
@@ -1184,6 +1201,7 @@ public sealed partial class MainWindow : Window
         if (_mini) EpisodePanel.Visibility = Visibility.Collapsed;
         TopBar.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         MainArea.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
+        TopRow.Height = new GridLength(_mini ? 0 : 64);
         MovePlayer(_mini);
         SetCaptionDark(_mini);
         VolumeSlider.Visibility = miniVis;
@@ -1306,12 +1324,23 @@ public sealed partial class MainWindow : Window
     }
 
     // ---------- 键盘：空格暂停、左右快退快进、上下音量、F 全屏、Esc 退出 ----------
+    private DateTime _lastKeyAt = DateTime.MinValue;
+    private VirtualKey _lastKey;
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == VirtualKey.Escape &&
-            !_playing)
+        // Preview 与普通 KeyDown 会各来一次，同一按键 80ms 内只处理一次
+        if (e.Key == _lastKey &&
+            (DateTime.UtcNow - _lastKeyAt).TotalMilliseconds < 80)
+        { e.Handled = true; return; }
+        _lastKey = e.Key; _lastKeyAt = DateTime.UtcNow;
+        if (e.Key == VirtualKey.Escape)
         {
-            if (DetailLayer.Visibility == Visibility.Visible)
+            if (EpisodePanel.Visibility == Visibility.Visible)
+                EpisodePanel.Visibility = Visibility.Collapsed;
+            else if (_fullscreen) ToggleFullscreen();
+            else if (_mini) OnMini(sender, new RoutedEventArgs());
+            else if (_playing) OnClosePlayer(sender, new RoutedEventArgs());
+            else if (DetailLayer.Visibility == Visibility.Visible)
                 DetailLayer.Visibility = Visibility.Collapsed;
             else if (SettingsLayer.Visibility == Visibility.Visible)
                 SettingsLayer.Visibility = Visibility.Collapsed;
@@ -1337,10 +1366,6 @@ public sealed partial class MainWindow : Window
                 VolumeSlider.Value = Math.Max(0, VolumeSlider.Value - 5); e.Handled = true; break;
             case VirtualKey.F:
                 ToggleFullscreen(); e.Handled = true; break;
-            case VirtualKey.Escape:
-                if (_fullscreen) ToggleFullscreen();
-                else OnClosePlayer(sender, new RoutedEventArgs());
-                e.Handled = true; break;
             case VirtualKey.M:
                 if (VolumeSlider.Value > 0)
                 { _preMuteVolume = VolumeSlider.Value; VolumeSlider.Value = 0; }

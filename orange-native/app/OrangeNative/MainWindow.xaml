@@ -288,7 +288,7 @@
       </Style>
     </Grid.Resources>
     <Grid.RowDefinitions>
-      <RowDefinition Height="64"/>
+      <RowDefinition x:Name="TopRow" Height="64"/>
       <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
@@ -435,7 +435,7 @@
                 <TextBlock x:Name="SettingsStatus" Foreground="#C2410C" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
-            <TextBlock Text="原生版 0.6.1 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+            <TextBlock Text="原生版 0.6.2 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                        Foreground="#6B6F76" FontSize="12.5"/>
           </StackPanel>
         </ScrollViewer>
@@ -545,7 +545,8 @@
                   </StackPanel>
                 </Border>
               </StackPanel>
-              <Border Grid.Column="1" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="20,16" VerticalAlignment="Top">
+              <Border Grid.Column="1" x:Name="RightPanel" Height="540" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="20,16" VerticalAlignment="Top">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
                 <StackPanel Spacing="12">
                   <TextBlock x:Name="DetailSource" Foreground="#6B6F76" FontSize="13" TextWrapping="Wrap"/>
                   <TextBlock Text="线路" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E"/>
@@ -558,6 +559,7 @@
                   <StackPanel x:Name="EpisodeGroupBar" Spacing="8"/>
                   <StackPanel x:Name="EpisodeList" Spacing="8"/>
                 </StackPanel>
+                </ScrollViewer>
               </Border>
             </Grid>
           </StackPanel>

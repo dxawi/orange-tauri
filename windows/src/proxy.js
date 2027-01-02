@@ -411,7 +411,7 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
       const sig = `${url}\n${JSON.stringify(headers)}`;
       if (!seen.has(sig)) { seen.add(sig); attempts.push([url, headers]); }
     };
-    add(targetUrl, { 'User-Agent': userAgent, Accept: 'image/avif,image/webp,image/*,*/*;q=0.8', ...given });
+    add(targetUrl, { 'User-Agent': userAgent, Accept: 'image/jpeg,image/png,image/webp,image/*,*/*;q=0.8', ...given });
     if (/doubanio\.com/i.test(targetUrl)) {
       add(targetUrl, { 'User-Agent': userAgent, Referer: 'https://movie.douban.com/' });
     }
@@ -509,7 +509,9 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
 
     // 海报图片走防盗链多头兜底（渲染层 img 的 Accept 带 image/，或地址是图片扩展名）
     const accept = String(req.headers.accept || '');
-    if (!range && (accept.includes('image/')
+    // iw 是海报代理专属参数：原生版 BitmapImage 不带 image/ Accept、
+    // 海报地址又常无扩展名，只靠前两条会漏进流路径导致海报全空白。
+    if (!range && (Number(imageWidth) > 0 || accept.includes('image/')
       || /\.(jpe?g|png|webp|gif|avif|bmp)(\?|$)/i.test(targetUrl))) {
       await handleImage(req, res, targetUrl, headersIn || {}, imageWidth);
       return;
