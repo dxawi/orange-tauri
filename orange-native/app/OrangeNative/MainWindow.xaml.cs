@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.8";
+    private const string AppVersion = "0.6.9";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -109,6 +109,10 @@ public sealed partial class MainWindow : Window
             root.AddHandler(UIElement.PreviewKeyDownEvent,
                 new KeyEventHandler(OnRootKeyDown), true);
         }
+        // 详情页铺满：播放器按左栏宽度 16:9 定高（封顶不超一屏），
+        // 右侧线路+选集框与播放器等高、上下对齐（Gong 定版）
+        DetailMainGrid.SizeChanged += (_, _) => SyncDetailHeights();
+        DetailLayer.SizeChanged += (_, _) => SyncDetailHeights();
         EpisodePanelScroll.PointerWheelChanged += (_, e) =>
         {
             int d = e.GetCurrentPoint(EpisodePanelScroll).Properties.MouseWheelDelta;
@@ -175,6 +179,19 @@ public sealed partial class MainWindow : Window
         OverlayHost.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         InlinePlayerHost.Visibility = overlay ? Visibility.Collapsed : Visibility.Visible;
         DetailPosterHost.Visibility = Visibility.Collapsed;
+    }
+
+    private void SyncDetailHeights()
+    {
+        double leftW = DetailMainGrid.ActualWidth - 360 - 16;
+        if (leftW < 320) return;
+        double h = leftW * 9.0 / 16.0;
+        double cap = Math.Max(420, DetailLayer.ActualHeight - 150);
+        h = Math.Clamp(h, 420, cap);
+        if (Math.Abs(InlinePlayerHost.Height - h) > 1)
+            InlinePlayerHost.Height = h;
+        if (Math.Abs(DetailSidePanel.Height - h) > 1)
+            DetailSidePanel.Height = h;
     }
 
     private async Task BootAsync()

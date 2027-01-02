@@ -411,13 +411,14 @@
 
       <!-- 详情/播放页（原版布局）：左播放器+简介，右来源/线路/选集分组 -->
       <Grid Grid.Row="0" Grid.RowSpan="2" x:Name="DetailLayer" Background="#F7F5F0" Visibility="Collapsed">
-        <ScrollViewer x:Name="DetailScroll" Padding="32,20,32,40">
-          <StackPanel Spacing="16" MaxWidth="1400">
+        <ScrollViewer x:Name="DetailScroll" Padding="24,16,24,32"
+                      HorizontalScrollBarVisibility="Hidden" HorizontalScrollMode="Disabled">
+          <StackPanel Spacing="16" HorizontalAlignment="Stretch">
             <Button Style="{StaticResource PillBtn}" Content="← 返回" Click="OnCloseDetail" HorizontalAlignment="Left"/>
-            <Grid ColumnSpacing="20">
+            <Grid x:Name="DetailMainGrid" ColumnSpacing="16" HorizontalAlignment="Stretch">
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="384"/>
+                <ColumnDefinition Width="*" MinWidth="0"/>
+                <ColumnDefinition Width="360"/>
               </Grid.ColumnDefinitions>
               <StackPanel Grid.Column="0" Spacing="16">
                 <Grid x:Name="DetailPosterHost" Height="300" CornerRadius="12" Background="#EDE8DE">
@@ -514,7 +515,7 @@
                   </StackPanel>
                 </Border>
               </StackPanel>
-              <Grid Grid.Column="1" Height="540" VerticalAlignment="Top">
+              <Grid Grid.Column="1" x:Name="DetailSidePanel" Height="540" VerticalAlignment="Top" HorizontalAlignment="Stretch">
                 <Grid.RowDefinitions>
                   <RowDefinition Height="196"/>
                   <RowDefinition Height="12"/>
@@ -583,7 +584,7 @@
                 <TextBlock x:Name="SettingsStatus" Foreground="#C2410C" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
-            <TextBlock Text="原生版 0.6.8 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+            <TextBlock Text="原生版 0.6.9 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                        Foreground="#6B6F76" FontSize="12.5"/>
           </StackPanel>
         </ScrollViewer>
