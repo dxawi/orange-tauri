@@ -17,7 +17,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.10";
+    private const string AppVersion = "0.7.11";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -127,20 +127,12 @@ public sealed partial class MainWindow : Window
         // 右侧等分网格随面板宽度自适应，不需按宽重建（重建会重置滚动）
         ContentScroll.SizeChanged += (_, _) => { SyncPosterGridSize(); SyncBannerWidth(); };
         ContentStack.SizeChanged += (_, _) => SyncPosterGridSize();
-        // 顶栏窄窗口：站点/搜索胶囊弹性收缩（XAML 星列），再窄先收品牌字，
-        // 搜索按钮永远完整可见、不被右上角窗口按钮盖住
-        TopBar.SizeChanged += (_, _) =>
-        {
-            var vis = TopBar.ActualWidth < 1020
-                ? Visibility.Collapsed : Visibility.Visible;
-            if (BrandText.Visibility != vis) BrandText.Visibility = vis;
-        };
-        // 横幅对齐靠实测海报排：网格每次布局完成（缩放/滚动条/列数变化）后重测。
-        // 注意：LayoutUpdated 里绝不能改网格尺寸（SyncPosterGridSize 改
-        // ItemWidth/ItemHeight 会再次触发布局，滚动条出现/消失时可用宽度
-        // 来回跳，布局循环异常直接闪退，v0.7.9 真机打开就退）。网格尺寸
-        // 只由 SizeChanged 驱动，LayoutUpdated 只做只读测量+横幅对齐。
-        PosterGrid.LayoutUpdated += (_, _) => SyncBannerWidth();
+        // 顶栏窄窗口：站点/搜索胶囊弹性收缩（XAML 星列），品牌字保留不消失
+        // （Gong 真机反馈窄窗“一个橙子”没了），搜索按钮完整可见不被盖住。
+        // 注意：绝不在 LayoutUpdated 里改尺寸/测宽定横幅——v0.7.10 横幅按
+        // 第一排实测宽度定宽，横幅又把内容栈撑宽、网格跟着变宽多排一列，
+        // 反馈回路把海报排成横向一排、右边截断、横幅大海报被推到屏外。
+        // 网格与横幅宽度只由 SizeChanged 按视口显式定宽（SyncPosterGridSize）。
         // 列表下滑接近底部自动加载下一页，不用点「加载更多」
         ContentScroll.ViewChanged += (_, _) =>
         {
@@ -385,72 +377,33 @@ public sealed partial class MainWindow : Window
             double cardH = (itemW - 8) * 312.0 / 178.0;
             double itemH = Math.Ceiling(cardH) + 14;
             _posterGridBasis = basis;
+            // 显式钉死网格与横幅宽度（断开 v0.7.10 反馈回路）：网格宽=可用宽，
+            // MaximumRowsOrColumns 强制每排 cols 列换行多排，不依赖面板测宽；
+            // 横幅与海报卡左右边缘对齐（卡片 Margin 左右各 4）。
+            double bannerW = avail - 8;
             if (Math.Abs(wrap.ItemWidth - itemW) <= 0.5
-                && Math.Abs(wrap.ItemHeight - itemH) <= 0.5) return;
+                && Math.Abs(wrap.ItemHeight - itemH) <= 0.5
+                && wrap.MaximumRowsOrColumns == cols
+                && Math.Abs(PosterGrid.Width - avail) <= 0.5
+                && Math.Abs(Banner.Width - bannerW) <= 0.5) return;
             _syncingPosterGrid = true;
             try
             {
+                PosterGrid.Width = avail;
                 wrap.ItemWidth = itemW;
                 wrap.ItemHeight = itemH;
+                wrap.MaximumRowsOrColumns = cols;
+                Banner.Margin = new Thickness(4, 0, 0, 0);
+                Banner.Width = bannerW;
             }
             finally { _syncingPosterGrid = false; }
         }
         catch { /* 布局同步失败绝不能带崩启动，下次 SizeChanged 再试 */ }
     }
 
-    // 横幅左右边缘与下方小海报排严格对齐（Gong 定版）：不再按卡宽+间距估算
-    // （GridView 容器自带内边距，估算与实际排布差一截，v0.7.6 真机右边缘短一截）。
-    // 布局完成后实测第一排海报卡的左右边缘，横幅左距与宽度直接对齐实测值；
-    // 窗口缩放、滚动条出现、列数变化都会触发 LayoutUpdated 重测。
-    private bool _syncingBanner;
-    private void SyncBannerWidth()
-    {
-        try { SyncBannerWidthCore(); }
-        catch { /* 测量失败不带崩界面，下次布局再测 */ }
-    }
-    private void SyncBannerWidthCore()
-    {
-        if (_syncingBanner || Banner.Visibility != Visibility.Visible) return;
-        int n = PosterGrid.Items.Count;
-        if (n == 0) return;
-        double left = double.NaN, right = 0, firstTop = double.NaN;
-        for (int i = 0; i < Math.Min(n, 40); i++)
-        {
-            if (PosterGrid.ContainerFromIndex(i) is not FrameworkElement container) continue;
-            var card = FindPosterCard(container);
-            if (card == null || card.ActualWidth < 10) continue;
-            var pos = card.TransformToVisual(PosterGrid)
-                .TransformPoint(new Windows.Foundation.Point(0, 0));
-            if (double.IsNaN(firstTop)) firstTop = pos.Y;
-            if (pos.Y > firstTop + 1) break; // 只量第一排
-            if (double.IsNaN(left)) left = pos.X;
-            right = Math.Max(right, pos.X + card.ActualWidth);
-        }
-        if (double.IsNaN(left) || right - left < 200) return;
-        double w = right - left;
-        if (!double.IsNaN(Banner.Width) && Math.Abs(Banner.Width - w) <= 0.5
-            && Math.Abs(Banner.Margin.Left - left) <= 0.5) return;
-        _syncingBanner = true;
-        try
-        {
-            Banner.Margin = new Thickness(left, 0, 0, 0);
-            Banner.Width = w;
-        }
-        finally { _syncingBanner = false; }
-    }
-
-    private static FrameworkElement? FindPosterCard(DependencyObject root)
-    {
-        int count = VisualTreeHelper.GetChildrenCount(root);
-        for (int i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is FrameworkElement fe && fe.Tag as string == "PosterCard") return fe;
-            var found = FindPosterCard(child);
-            if (found != null) return found;
-        }
-        return null;
-    }
+    // 横幅宽度与网格同源显式定宽（SyncPosterGridSize 里一并设置），
+    // 不再实测第一排反推宽度——那会形成撑宽反馈回路（v0.7.10 横排事故）。
+    private void SyncBannerWidth() => SyncPosterGridSize();
 
     private void ShowPosters(List<Vod> list, string title,
         bool showBanner = true, bool keepScroll = false)
