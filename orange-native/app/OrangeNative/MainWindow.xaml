@@ -396,7 +396,7 @@
                     ItemClick="OnPosterClick">
             <GridView.ItemTemplate>
               <DataTemplate>
-                <Grid Width="178" Height="312" CornerRadius="10" Margin="0,0,8,14" Background="#FFFDF9"
+                <Grid Tag="PosterCard" Width="178" Height="312" CornerRadius="10" Margin="0,0,8,14" Background="#FFFDF9"
                       BorderBrush="#F0EBE2" BorderThickness="1"
                       Holding="OnPosterHolding" RightTapped="OnPosterRightTapped">
                   <Grid.RowDefinitions>
@@ -604,7 +604,7 @@
                 <TextBlock x:Name="SettingsStatus" Foreground="#C2410C" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
-            <TextBlock Text="原生版 0.7.6 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+            <TextBlock Text="原生版 0.7.7 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                        Foreground="#6B6F76" FontSize="12.5"/>
           </StackPanel>
         </ScrollViewer>

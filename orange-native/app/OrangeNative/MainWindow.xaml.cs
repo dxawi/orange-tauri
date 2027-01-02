@@ -9,6 +9,7 @@ using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.System;
 
@@ -16,7 +17,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.6";
+    private const string AppVersion = "0.7.7";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -132,6 +133,8 @@ public sealed partial class MainWindow : Window
             BuildFlagBar(); RenderEpisodes();
         };
         ContentScroll.SizeChanged += (_, _) => SyncBannerWidth();
+        // 横幅对齐靠实测海报排：网格每次布局完成（缩放/滚动条/列数变化）后重测
+        PosterGrid.LayoutUpdated += (_, _) => SyncBannerWidth();
         // 列表下滑接近底部自动加载下一页，不用点「加载更多」
         ContentScroll.ViewChanged += (_, _) =>
         {
@@ -347,17 +350,53 @@ public sealed partial class MainWindow : Window
     }
 
 
-    // 横幅左右边缘与下方小海报排对齐（Gong 定版）：海报卡 178 宽+8 间距，
-    // 按可用宽度算一排几张，横幅宽度钉成整排小海报的实际宽度，
-    // 不比小海报排宽出一截，大海报完整收在横幅内、右边缘对齐
+    // 横幅左右边缘与下方小海报排严格对齐（Gong 定版）：不再按卡宽+间距估算
+    // （GridView 容器自带内边距，估算与实际排布差一截，v0.7.6 真机右边缘短一截）。
+    // 布局完成后实测第一排海报卡的左右边缘，横幅左距与宽度直接对齐实测值；
+    // 窗口缩放、滚动条出现、列数变化都会触发 LayoutUpdated 重测。
+    private bool _syncingBanner;
     private void SyncBannerWidth()
     {
-        double avail = Math.Min(1400, ContentScroll.ActualWidth - 64);
-        if (avail < 200) return;
-        int cols = Math.Max(1, (int)((avail + 8) / 186));
-        double w = cols * 186 - 8;
-        if (double.IsNaN(Banner.Width) || Math.Abs(Banner.Width - w) > 1)
+        if (_syncingBanner || Banner.Visibility != Visibility.Visible) return;
+        int n = PosterGrid.Items.Count;
+        if (n == 0) return;
+        double left = double.NaN, right = 0, firstTop = double.NaN;
+        for (int i = 0; i < Math.Min(n, 40); i++)
+        {
+            if (PosterGrid.ContainerFromIndex(i) is not FrameworkElement container) continue;
+            var card = FindPosterCard(container);
+            if (card == null || card.ActualWidth < 10) continue;
+            var pos = card.TransformToVisual(PosterGrid)
+                .TransformPoint(new Windows.Foundation.Point(0, 0));
+            if (double.IsNaN(firstTop)) firstTop = pos.Y;
+            if (pos.Y > firstTop + 1) break; // 只量第一排
+            if (double.IsNaN(left)) left = pos.X;
+            right = Math.Max(right, pos.X + card.ActualWidth);
+        }
+        if (double.IsNaN(left) || right - left < 200) return;
+        double w = right - left;
+        if (!double.IsNaN(Banner.Width) && Math.Abs(Banner.Width - w) <= 0.5
+            && Math.Abs(Banner.Margin.Left - left) <= 0.5) return;
+        _syncingBanner = true;
+        try
+        {
+            Banner.Margin = new Thickness(left, 0, 0, 0);
             Banner.Width = w;
+        }
+        finally { _syncingBanner = false; }
+    }
+
+    private static FrameworkElement? FindPosterCard(DependencyObject root)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement fe && fe.Tag as string == "PosterCard") return fe;
+            var found = FindPosterCard(child);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private void ShowPosters(List<Vod> list, string title,
