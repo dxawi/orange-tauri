@@ -596,7 +596,7 @@ async function tmdbHome(categoryId) {
 // 当前版本由壳经 ORANGE_VERSION 注入；最新版查正式仓安装包资产的
 // 日期/大小，下载失败时回退 orange-tauri 测试包资产。下载复用多通道分段逻辑
 // （测速/续传/校验），进度经事件队列推界面。
-const CURRENT_VERSION = process.env.ORANGE_VERSION || '1.0.12';
+const CURRENT_VERSION = process.env.ORANGE_VERSION || '1.0.13';
 const UPDATE_RELEASE_BASE =
   'https://github.com/dxawi/orange-releases/releases/download/windows-latest/';
 const UPDATE_FALLBACK_BASE =
