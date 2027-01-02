@@ -15,7 +15,12 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.5";
+    private const string AppVersion = "0.6.6";
+
+    // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
+    // 空时带上异常类型名
+    private static string ErrText(Exception ex) =>
+        string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -394,7 +399,7 @@ public sealed partial class MainWindow : Window
             ShowPosters(list, site.Name + " · 推荐");
             SideStatus.Text = site.Name + " 已加载";
         }
-        catch (Exception ex) { EmptyText.Text = "加载失败：" + ex.Message; }
+        catch (Exception ex) { EmptyText.Text = "加载失败：" + ErrText(ex); }
     }
 
     private async Task LoadCategoryAsync(Category c, int page)
@@ -435,7 +440,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            if (token == _navToken) EmptyText.Text = "分类加载失败：" + ex.Message;
+            if (token == _navToken) EmptyText.Text = "分类加载失败：" + ErrText(ex);
         }
         finally { LoadMoreBtn.IsEnabled = true; }
     }
@@ -1444,9 +1449,17 @@ public sealed partial class MainWindow : Window
     private void ExitSelectMode()
     {
         _selectMode = false;
+        // 必须先清选中再切 None：SelectionMode=None 时改 SelectedItems
+        // WinUI 直接抛空消息异常，ShowPosters 每页都调这里，首页/分类
+        // 会全挂成「加载失败：」（v0.6.5 真机事故）
+        try
+        {
+            if (PosterGrid.SelectionMode != ListViewSelectionMode.None)
+                PosterGrid.SelectedItems.Clear();
+        }
+        catch { }
         PosterGrid.SelectionMode = ListViewSelectionMode.None;
         PosterGrid.IsItemClickEnabled = true;
-        PosterGrid.SelectedItems.Clear();
         SelectSavedBtn.Content = "选择删除";
     }
 
