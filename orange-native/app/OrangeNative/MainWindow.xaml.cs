@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.3";
+    private const string AppVersion = "0.6.4";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -926,7 +926,6 @@ public sealed partial class MainWindow : Window
         _playing = true;
         if (!_fullscreen && !_mini) MovePlayer(false);
         DetailScroll.ChangeView(null, 0, null);
-        PlayerTitle.Text = $"{_detailVod.Name} · {src.Flag} · {ep.Name}";
         PlayerHint.Visibility = Visibility.Visible;
         PlayerHint.Text = "正在解析…";
         // 续播：同片同集历史进度
