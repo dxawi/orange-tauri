@@ -15,12 +15,13 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.5.7";
+    private const string AppVersion = "0.5.8";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
     private List<Site> _sites = new();
     private int _siteIndex;
+    private int _speedIndex = 1;
     private List<string> _configHistory = new();
     private Site? _site;
     private string _configUrl = "";
@@ -45,7 +46,7 @@ public sealed partial class MainWindow : Window
     private int _autoRetry;
     private bool _loadingSettings;
     private long _navToken, _detailToken;
-    private bool _suppressSiteEvent, _loadingEpisode, _resumeSeekSent;
+    private bool _loadingEpisode, _resumeSeekSent;
     private DateTime _loadStartedAt = DateTime.MinValue;
     private long _watchdogToken = -1;
     private double _preMuteVolume = 100;
@@ -122,7 +123,8 @@ public sealed partial class MainWindow : Window
             _player.Error += OnPlayerError;
             _loadingSettings = true;
             VolumeSlider.Value = _settings.Volume;
-            SpeedBox.SelectedIndex = Math.Clamp(_settings.SpeedIndex, 0, 4);
+            _speedIndex = Math.Clamp(_settings.SpeedIndex, 0, 4);
+            SpeedBtn.Content = SpeedLabels[_speedIndex];
             _loadingSettings = false;
             try { _player.Initialize(); _player.SetVolume(_settings.Volume); }
             catch (Exception ex) { SideStatus.Text = "播放内核初始化失败：" + ex.Message; }
@@ -197,6 +199,21 @@ public sealed partial class MainWindow : Window
         }
         else Banner.Visibility = Visibility.Collapsed;
         if (!keepScroll) ContentScroll.ChangeView(null, 0, null);
+    }
+
+    private static Microsoft.UI.Xaml.Media.SolidColorBrush Brush(byte r, byte g, byte b) =>
+        new(Windows.UI.Color.FromArgb(255, r, g, b));
+
+    // 线路/分组药丸悬停兜底：代码事件改色，不只靠模板 VisualState
+    private static void ChipHover(Button b, Func<bool> selected)
+    {
+        b.PointerEntered += (_, _) => { b.Background = Brush(255, 227, 194); b.Foreground = Brush(194, 65, 12); };
+        b.PointerExited += (_, _) =>
+        {
+            bool on = selected();
+            b.Background = on ? Brush(255, 243, 232) : Brush(255, 253, 249);
+            b.Foreground = on ? Brush(194, 65, 12) : Brush(43, 43, 46);
+        };
     }
 
     // 自绘下拉行：悬停用代码事件直接改色（ComboBox 模板 PointerOver 真机不生效）
@@ -287,6 +304,9 @@ public sealed partial class MainWindow : Window
             foreach (var c in _categories)
             {
                 var b = new Button { Content = c.Name, Tag = c, Style = (Style)RootGrid.Resources["CatBtn"] };
+                b.PointerEntered += (_, _) => b.Foreground = Brush(194, 65, 12);
+                b.PointerExited += (_, _) => b.Foreground =
+                    _category != null && _category.Id == c.Id ? Brush(194, 65, 12) : Brush(60, 66, 74);
                 b.Click += async (_, _) => await LoadCategoryAsync(c, 1);
                 CategoryBar.Children.Add(b);
             }
@@ -614,6 +634,7 @@ public sealed partial class MainWindow : Window
                 int idx = i;
                 string flag = d.PlaySources[i].Flag ?? "";
                 var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"] };
+                ChipHover(b, () => idx == _flagIndex);
                 b.Click += (_, _) => SelectFlag(idx);
                 double w = flag.Length * 16 + 44;
                 if (row == null || rowWidth + w > 1080)
@@ -710,6 +731,7 @@ public sealed partial class MainWindow : Window
                         ? Windows.UI.Color.FromArgb(255, 194, 65, 12)
                         : Windows.UI.Color.FromArgb(255, 43, 43, 46)),
                 };
+                ChipHover(b, () => gg == _epGroup);
                 b.Click += (_, _) => { _epGroup = gg; RenderEpisodes(); };
                 double w = 96;
                 if (row == null || rowWidth + w > 1080)
@@ -953,19 +975,22 @@ public sealed partial class MainWindow : Window
     }
 
     private static readonly double[] Speeds = { 0.75, 1, 1.25, 1.5, 2 };
-    private void ApplySpeed()
+    private static readonly string[] SpeedLabels = { "0.75x", "1x", "1.25x", "1.5x", "2x" };
+    private void ApplySpeed() => _player?.SetSpeed(Speeds[_speedIndex]);
+    private void OnSpeedBtnClick(object sender, RoutedEventArgs e)
     {
-        if (_player != null && SpeedBox.SelectedIndex >= 0)
-            _player.SetSpeed(Speeds[SpeedBox.SelectedIndex]);
-    }
-    private void OnSpeedChanged(object sender, SelectionChangedEventArgs e)
-    {
-        ApplySpeed();
-        if (!_loadingSettings && SpeedBox.SelectedIndex >= 0)
+        Flyout? fly = null;
+        var rows = SpeedLabels.Select((label, i) => HoverRow(label, i == _speedIndex, () =>
         {
-            _settings.SpeedIndex = SpeedBox.SelectedIndex;
+            fly?.Hide();
+            _speedIndex = i;
+            SpeedBtn.Content = label;
+            ApplySpeed();
+            _settings.SpeedIndex = i;
             SaveNativeSettings();
-        }
+        })).ToList();
+        fly = ListFlyout(rows, 140);
+        fly.ShowAt(SpeedBtn);
     }
     private void OnVolumeChanged(object sender,
         Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
@@ -1066,7 +1091,7 @@ public sealed partial class MainWindow : Window
         var miniVis = _mini ? Visibility.Collapsed : Visibility.Visible;
         SkipIntroBtn.Visibility = miniVis;
         SkipOutroBtn.Visibility = miniVis;
-        SpeedBox.Visibility = miniVis;
+        SpeedBtn.Visibility = miniVis;
         EpisodeBtn.Visibility = miniVis;
         if (_mini) EpisodePanel.Visibility = Visibility.Collapsed;
         VolumeSlider.Visibility = miniVis;
