@@ -1559,9 +1559,14 @@ public sealed partial class MainWindow : Window
                 if (_titleBarDetached)
                 {
                     ExtendsContentIntoTitleBar = true;
-                    SetTitleBar(TopBar);
                     _titleBarDetached = false;
                 }
+                // 小窗标题栏拖拽区指向可见的播放顶栏（指向已隐藏的 TopBar
+                // 时系统非客户区透白，顶部一条白条）；顶栏右留窗口按钮位，
+                // 返回/分辨率与窗口按钮同一中心线、背景统一黑不遮字
+                SetTitleBar(_mini ? (UIElement)PlayerTopBar : TopBar);
+                PlayerTopBar.Padding = _mini
+                    ? new Thickness(20, 0, 150, 0) : new Thickness(20, 0, 20, 0);
                 AppWindow.TitleBar.PreferredHeightOption = _mini
                     ? Microsoft.UI.Windowing.TitleBarHeightOption.Tall
                     : Microsoft.UI.Windowing.TitleBarHeightOption.Standard;
@@ -1605,8 +1610,9 @@ public sealed partial class MainWindow : Window
         }
         _mini = on;
         if (AppWindow.Presenter is OverlappedPresenter p) p.IsAlwaysOnTop = _mini;
-        // 小窗紧凑版：无顶栏，只画面+底部控制
-        PlayerTopBar.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
+        // 小窗保留播放顶栏：返回/分辨率与窗口按钮同一条线、统一黑底
+        // （藏掉顶栏时标题栏区透出系统白色，小窗顶部一条白条）
+        PlayerTopBar.Visibility = Visibility.Visible;
         PlayerStats.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         var miniVis = _mini ? Visibility.Collapsed : Visibility.Visible;
         SkipIntroBtn.Visibility = miniVis;

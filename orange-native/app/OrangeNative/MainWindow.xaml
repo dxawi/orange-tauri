@@ -471,7 +471,7 @@
                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
       </Grid>
       <!-- 固定 48 高：与小窗 Tall 标题栏的窗口按钮同高，返回/信息/窗口按钮同一中心线 -->
-      <Grid x:Name="PlayerTopBar" Height="48" Padding="20,0" Background="#D9111117" VerticalAlignment="Top">
+      <Grid x:Name="PlayerTopBar" Height="48" Padding="20,0" Background="#111117" VerticalAlignment="Top">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="*"/>
