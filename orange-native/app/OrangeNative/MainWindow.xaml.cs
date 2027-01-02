@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.3";
+    private const string AppVersion = "0.7.4";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -218,12 +218,12 @@ public sealed partial class MainWindow : Window
         if (leftW < 320) return;
         double introH = DetailIntroCard.ActualHeight;
         double h = leftW * 9.0 / 16.0;
-        double cap = Math.Max(380, DetailLayer.ActualHeight - 140 - introH);
-        h = Math.Clamp(h, 380, cap);
+        double cap = Math.Max(492, DetailLayer.ActualHeight - 140 - introH);
+        h = Math.Clamp(h, 492, cap);
         if (Math.Abs(InlinePlayerHost.Height - h) > 1)
             InlinePlayerHost.Height = h;
-        // 右侧线路+选集总高与左侧播放器+简介总高一致，底部边缘对齐
-        double sideH = h + 16 + introH;
+        // 右侧线路+选集总高与播放器一致，顶部和底部对齐（简介在下方铺满总宽）
+        double sideH = h;
         if (Math.Abs(DetailSidePanel.Height - sideH) > 1)
             DetailSidePanel.Height = sideH;
     }
@@ -994,12 +994,12 @@ public sealed partial class MainWindow : Window
             }
         }
         EpisodeList.Children.Clear();
-        double epBtnW = Math.Max(52, (SideContentWidth() - 4 * 6) / 5);
+        double epBtnW = Math.Max(52, (SideContentWidth() - 3 * 6) / 4);
         var page = order.Skip(_epGroup * size).Take(size).ToList();
-        for (int i = 0; i < page.Count; i += 5)
+        for (int i = 0; i < page.Count; i += 4)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            foreach (int epIdx in page.Skip(i).Take(5))
+            foreach (int epIdx in page.Skip(i).Take(4))
             {
                 int idx = epIdx;
                 bool on = idx == _epIndex;
@@ -1029,7 +1029,7 @@ public sealed partial class MainWindow : Window
         int posInPage = page.IndexOf(_epIndex);
         if (posInPage >= 0)
         {
-            double target = Math.Max(0, (posInPage / 5) * 40 - 40);
+            double target = Math.Max(0, (posInPage / 4) * 40 - 40);
             DispatcherQueue.TryEnqueue(() =>
                 EpisodeListScroll.ChangeView(null, target, null, true));
         }
