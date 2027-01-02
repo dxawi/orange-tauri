@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.7";
+    private const string AppVersion = "0.6.8";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -102,8 +102,10 @@ public sealed partial class MainWindow : Window
         {
             // handledEventsToo：焦点在按钮/滑杆/播放面板时按键被控件吃掉，
             // 普通 KeyDown 收不到 Esc（Gong 真机反馈 Esc 退不了全屏）。
-            root.AddHandler(UIElement.KeyDownEvent,
-                new KeyEventHandler(OnRootKeyDown), true);
+            // 只注册 PreviewKeyDown 一条：同时注册 KeyDown 会让同一次 Esc
+            // 来两遍，退出全屏（搬播放器+换 presenter）耗时超过 80ms 去重
+            // 窗口时，第二遍落到「停止播放」，Esc 后就播不了了
+            // （v0.6.7 真机事故：画面停在「已停止，点选集播放」）。
             root.AddHandler(UIElement.PreviewKeyDownEvent,
                 new KeyEventHandler(OnRootKeyDown), true);
         }
@@ -1422,6 +1424,7 @@ public sealed partial class MainWindow : Window
     // ---------- 键盘：空格暂停、左右快退快进、上下音量、F 全屏、Esc 退出 ----------
     private DateTime _lastKeyAt = DateTime.MinValue;
     private VirtualKey _lastKey;
+    private DateTime _escGuardUntil = DateTime.MinValue;
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
     {
         // Preview 与普通 KeyDown 会各来一次，同一按键 80ms 内只处理一次
@@ -1431,19 +1434,31 @@ public sealed partial class MainWindow : Window
         _lastKey = e.Key; _lastKeyAt = DateTime.UtcNow;
         if (e.Key == VirtualKey.Escape)
         {
+            // 长按重复/重复事件不连锁：刚处理过一次 Esc，700ms 内的
+            // 再来一遍直接吞掉，绝不从「退全屏」连锁到下一层动作。
+            if (e.KeyStatus.IsRepeat || DateTime.UtcNow < _escGuardUntil)
+            { e.Handled = true; return; }
             if (EpisodePanel.Visibility == Visibility.Visible)
                 EpisodePanel.Visibility = Visibility.Collapsed;
             else if (_fullscreen) ToggleFullscreen();
             else if (_mini) OnMini(sender, new RoutedEventArgs());
-            else if (_playing) OnClosePlayer(sender, new RoutedEventArgs());
+            // 播放中 Esc 只退全屏/小窗/面板，绝不停播（停播走返回/导航）；
+            // 以前这里 Esc 会 OnClosePlayer，退全屏后第二遍 Esc 就把
+            // 播放停了且点暂停也恢复不了（v0.6.7 真机事故）。
+            else if (_playing) { }
             else if (DetailLayer.Visibility == Visibility.Visible)
                 DetailLayer.Visibility = Visibility.Collapsed;
             else if (SettingsLayer.Visibility == Visibility.Visible)
                 SettingsLayer.Visibility = Visibility.Collapsed;
             else return;
+            _escGuardUntil = DateTime.UtcNow.AddMilliseconds(700);
             e.Handled = true;
             return;
         }
+        // 空格/F/M 长按重复会连环切换暂停/全屏/静音，只认第一次按下
+        if (e.KeyStatus.IsRepeat &&
+            e.Key is VirtualKey.Space or VirtualKey.F or VirtualKey.M)
+        { e.Handled = true; return; }
         if (!_playing || _player == null) return;
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(
             (Content as FrameworkElement)?.XamlRoot);
