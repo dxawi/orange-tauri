@@ -6,7 +6,7 @@
        （橙方块白橙子品牌 + 首页/收藏/历史/设置 + 站点胶囊 + 搜索胶囊
        + 窗口按钮同排），米白底 #F7F5F0、白卡海报、分类文字页签；
        只换播放器为原生 libmpv，其余按原版一个橙子。 -->
-  <Grid x:Name="RootGrid" Background="#F7F5F0" RequestedTheme="Light" FontFamily="Microsoft YaHei UI">
+  <Grid x:Name="RootGrid" Background="#F7F5F0" RequestedTheme="Light">
     <Grid.Resources>
       <!-- 顶栏导航：选中橙底白字药丸（代码 SetNavSelected），悬停浅橙底深橙字 -->
       <Style x:Key="NavBtn" TargetType="Button">
