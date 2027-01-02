@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.2";
+    private const string AppVersion = "0.6.3";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -35,6 +35,7 @@ public sealed partial class MainWindow : Window
     private bool _epReverse; private int _epGroup;
     private bool _mini, _fullscreen, _seeking, _ready, _playing;
     private string _savedMode = "";
+    private bool _selectMode;
     private long _searchToken;
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private DateTime _lastSave = DateTime.MinValue;
@@ -152,8 +153,7 @@ public sealed partial class MainWindow : Window
         else InlinePlayerHost.Children.Add(PlayerRoot);
         OverlayHost.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         InlinePlayerHost.Visibility = overlay ? Visibility.Collapsed : Visibility.Visible;
-        DetailPosterHost.Visibility = overlay || _playing
-            ? Visibility.Collapsed : Visibility.Visible;
+        DetailPosterHost.Visibility = Visibility.Collapsed;
     }
 
     private async Task BootAsync()
@@ -237,7 +237,9 @@ public sealed partial class MainWindow : Window
         bool showBanner = true, bool keepScroll = false)
     {
         LoadMoreBtn.Visibility = Visibility.Collapsed;
-        ClearSavedBtn.Visibility = Visibility.Collapsed; _savedMode = "";
+        ClearSavedBtn.Visibility = Visibility.Collapsed;
+        SelectSavedBtn.Visibility = Visibility.Collapsed;
+        _savedMode = ""; ExitSelectMode();
         SectionTitle.Text = title;
         PosterGrid.ItemsSource = list;
         EmptyText.Text = list.Count == 0 ? "这里还没有内容" : "";
@@ -247,8 +249,15 @@ public sealed partial class MainWindow : Window
             Banner.Visibility = Visibility.Visible;
             BannerTitle.Text = _bannerVod.Name;
             BannerRemark.Text = _bannerVod.Remark;
-            try { BannerImage.Source = new BitmapImage(new Uri(_bannerVod.DisplayPicSlide)); }
-            catch { Banner.Visibility = Visibility.Collapsed; }
+            var bannerVod = _bannerVod;
+            BannerImage.Source = null;
+            _ = PosterLoader.LoadAsync(new[] { bannerVod.DisplayPicSlide,
+                Vod.NormalizePic(bannerVod.PicSlide), Vod.NormalizePic(bannerVod.Pic) }, 1280)
+                .ContinueWith(t =>
+                {
+                    if (_bannerVod == bannerVod && t.Result != null)
+                        BannerImage.Source = t.Result;
+                }, TaskScheduler.FromCurrentSynchronizationContext());
         }
         else Banner.Visibility = Visibility.Collapsed;
         if (!keepScroll) ContentScroll.ChangeView(null, 0, null);
@@ -462,10 +471,10 @@ public sealed partial class MainWindow : Window
         {
             var fallback = Vod.NormalizePic(v.Pic);
             if (!string.IsNullOrEmpty(fallback) && fallback != v.DisplayPic)
-            {
-                try { img.Source = new BitmapImage(new Uri(fallback)) { DecodePixelWidth = 720 }; }
-                catch { }
-            }
+                _ = PosterLoader.LoadAsync(new[] { fallback }).ContinueWith(t =>
+                {
+                    if (t.Result != null) img.Source = t.Result;
+                }, TaskScheduler.FromCurrentSynchronizationContext());
         }
     }
 
@@ -513,7 +522,7 @@ public sealed partial class MainWindow : Window
         SettingsLayer.Visibility = Visibility.Collapsed;
         ++_navToken;
         ShowPosters(VisibleSaved(_store.Favorites), "收藏", showBanner: false);
-        _savedMode = "fav"; ClearSavedBtn.Visibility = Visibility.Visible; ClearSavedBtn.Content = "清除收藏";
+        _savedMode = "fav"; ClearSavedBtn.Visibility = Visibility.Visible; ClearSavedBtn.Content = "清除收藏"; SelectSavedBtn.Visibility = Visibility.Visible;
     }
 
     private void OnNavHistory(object sender, RoutedEventArgs e)
@@ -524,13 +533,14 @@ public sealed partial class MainWindow : Window
         SettingsLayer.Visibility = Visibility.Collapsed;
         ++_navToken;
         ShowPosters(VisibleSaved(_store.History), "历史记录", showBanner: false);
-        _savedMode = "history"; ClearSavedBtn.Visibility = Visibility.Visible; ClearSavedBtn.Content = "清除历史记录";
+        _savedMode = "history"; ClearSavedBtn.Visibility = Visibility.Visible; ClearSavedBtn.Content = "清除历史记录"; SelectSavedBtn.Visibility = Visibility.Visible;
     }
 
     private void OnNavSettings(object sender, RoutedEventArgs e)
     {
         SetNavSelected(NavSettings);
         LeavePlayerIfOpen();
+        DetailLayer.Visibility = Visibility.Collapsed;
         SettingsLayer.Visibility = Visibility.Visible;
     }
 
@@ -659,9 +669,12 @@ public sealed partial class MainWindow : Window
         FlagBar.Children.Clear(); _flagButtons.Clear();
         EpisodeList.Children.Clear(); EpisodeGroupBar.Children.Clear();
         DetailSource.Text = v.SiteName.Length > 0 ? "来源：" + v.SiteName : "";
-        InlinePlayerHost.Visibility = Visibility.Collapsed; DetailPosterHost.Visibility = Visibility.Visible;
-        DetailPic.Source = null;
-        try { DetailPic.Source = new BitmapImage(new Uri(v.DisplayPic)); } catch { }
+        // 点进来播放器就显示（Gong 定版），详情回来自动播放
+        DetailPosterHost.Visibility = Visibility.Collapsed;
+        if (!_fullscreen && !_mini) MovePlayer(false);
+        InlinePlayerHost.Visibility = Visibility.Visible;
+        PlayerHint.Visibility = Visibility.Visible;
+        PlayerHint.Text = "正在加载…";
         try
         {
             var d = await _sidecar.DetailAsync(siteKey, v.Id) ?? v;
@@ -690,7 +703,6 @@ public sealed partial class MainWindow : Window
                     d.Director.Length > 0 ? "导演：" + d.Director : "",
                     d.Content,
                 }.Where(x => x.Length > 0));
-            try { DetailPic.Source = new BitmapImage(new Uri(d.DisplayPic)); } catch { }
             UpdateFavBtn();
             FlagBar.Children.Clear();
             _flagButtons.Clear();
@@ -720,18 +732,32 @@ public sealed partial class MainWindow : Window
                 string lastFlag = hist != null ? ExtStr(hist, "sourceName") : "";
                 int idx = d.PlaySources.FindIndex(x => x.Flag == lastFlag);
                 SelectFlag(idx >= 0 ? idx : 0);
+                int startEp = 0;
                 if (hist != null)
                 {
                     int ep = (int)ExtNum(hist, "epIndex");
                     var eps = d.PlaySources[_flagIndex].Episodes;
                     if (ep >= 0 && ep < eps.Count)
                     {
+                        startEp = ep;
                         _epGroup = (_epReverse ? eps.Count - 1 - ep : ep) / 20;
                         RenderEpisodes();
                     }
                 }
+                // 点进来自动播放：有历史续上次集，没有从第一集
+                if (token == _detailToken &&
+                    d.PlaySources[_flagIndex].Episodes.Count > 0)
+                {
+                    _autoRetry = 0;
+                    _ = PlayEpisodeAsync(startEp);
+                }
             }
-            else DetailMeta.Text += "（无播放源）";
+            else
+            {
+                DetailMeta.Text += "（无播放源）";
+                PlayerHint.Visibility = Visibility.Visible;
+                PlayerHint.Text = "无播放源，换个站试试";
+            }
         }
         catch (Exception ex) { DetailMeta.Text = "详情加载失败：" + ex.Message; }
     }
@@ -1148,8 +1174,10 @@ public sealed partial class MainWindow : Window
         _playing = false;
         if (_mini) OnMini(sender, e);
         MovePlayer(false);
-        InlinePlayerHost.Visibility = Visibility.Collapsed;
-        DetailPosterHost.Visibility = Visibility.Visible;
+        InlinePlayerHost.Visibility = Visibility.Visible;
+        DetailPosterHost.Visibility = Visibility.Collapsed;
+        PlayerHint.Visibility = Visibility.Visible;
+        PlayerHint.Text = "已停止，点选集播放";
         SetCaptionDark(false);
         RenderEpisodes();
     }
@@ -1378,8 +1406,51 @@ public sealed partial class MainWindow : Window
         _lastPointerMove = DateTime.UtcNow;
 
     // ---------- 设置层杂项 ----------
+    // 选择清除：点「选择删除」进多选，勾好再点「删除选中」
+    private void ExitSelectMode()
+    {
+        _selectMode = false;
+        PosterGrid.SelectionMode = ListViewSelectionMode.None;
+        PosterGrid.IsItemClickEnabled = true;
+        PosterGrid.SelectedItems.Clear();
+        SelectSavedBtn.Content = "选择删除";
+    }
+
+    private void OnSelectSaved(object sender, RoutedEventArgs e)
+    {
+        if (_selectMode) { ExitSelectMode(); RefreshSaved(); return; }
+        _selectMode = true;
+        PosterGrid.SelectionMode = ListViewSelectionMode.Multiple;
+        PosterGrid.IsItemClickEnabled = false;
+        SelectSavedBtn.Content = "完成";
+        ClearSavedBtn.Content = "删除选中";
+    }
+
+    private void RefreshSaved()
+    {
+        if (_savedMode == "history") OnNavHistory(this, new RoutedEventArgs());
+        else if (_savedMode == "fav") OnNavFav(this, new RoutedEventArgs());
+    }
+
     private async void OnClearSaved(object sender, RoutedEventArgs e)
     {
+        if (_selectMode)
+        {
+            var picked = PosterGrid.SelectedItems.OfType<Vod>().ToList();
+            if (picked.Count == 0) { ExitSelectMode(); RefreshSaved(); return; }
+            var list = _savedMode == "history" ? _store.History : _store.Favorites;
+            foreach (var v in picked) list.Remove(v);
+            try
+            {
+                await _sidecar.SetStoreAsync(_savedMode == "history"
+                    ? new { history = _store.History }
+                    : (object)new { favorites = _store.Favorites }, "native");
+            }
+            catch { }
+            ExitSelectMode();
+            RefreshSaved();
+            return;
+        }
         if (_savedMode == "history")
         {
             _store.History.Clear();

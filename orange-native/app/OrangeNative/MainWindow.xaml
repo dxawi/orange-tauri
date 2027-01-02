@@ -369,9 +369,10 @@
                       Padding="28,0" FontSize="14.5" FontWeight="SemiBold"/>
             </StackPanel>
           </Grid>
-          <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
           <TextBlock x:Name="SectionTitle" Text="推荐" FontSize="19" FontWeight="SemiBold" Foreground="#2B2B2E" VerticalAlignment="Center"/>
-          <Button Grid.Column="1" x:Name="ClearSavedBtn" Style="{StaticResource PillBtn}" Content="清除全部" Visibility="Collapsed" Click="OnClearSaved"/>
+          <Button Grid.Column="1" x:Name="SelectSavedBtn" Style="{StaticResource PillBtn}" Content="选择删除" Visibility="Collapsed" Margin="0,0,8,0" Click="OnSelectSaved"/>
+          <Button Grid.Column="2" x:Name="ClearSavedBtn" Style="{StaticResource PillBtn}" Content="清除全部" Visibility="Collapsed" Click="OnClearSaved"/>
           </Grid>
           <GridView x:Name="PosterGrid" SelectionMode="None" IsItemClickEnabled="True"
                     ItemClick="OnPosterClick">
@@ -435,7 +436,7 @@
                 <TextBlock x:Name="SettingsStatus" Foreground="#C2410C" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
-            <TextBlock Text="原生版 0.6.2 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+            <TextBlock Text="原生版 0.6.3 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                        Foreground="#6B6F76" FontSize="12.5"/>
           </StackPanel>
         </ScrollViewer>
@@ -470,13 +471,14 @@
           <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <Button Grid.Column="0" Content="← 返回" Click="OnClosePlayer"/>
-        <TextBlock Grid.Column="1" x:Name="PlayerTitle" Foreground="White" FontSize="16"
-                   VerticalAlignment="Center" Margin="16,0" TextTrimming="CharacterEllipsis"/>
+        <TextBlock Grid.Column="1" x:Name="PlayerTitle" Visibility="Collapsed"/>
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
           <Button x:Name="SkipIntroBtn" Content="片头·0:00" Click="OnSetSkipIntro"
                   RightTapped="OnClearSkipIntro" ToolTipService.ToolTip="点一下按当前进度设片头（本剧），右键取消"/>
           <Button x:Name="SkipOutroBtn" Content="片尾·0:00" Click="OnSetSkipOutro"
                   RightTapped="OnClearSkipOutro" ToolTipService.ToolTip="点一下按距结尾剩余设片尾（本剧），右键取消"/>
+          <Button x:Name="SpeedBtn" Content="1x" Click="OnSpeedBtnClick"
+                  ToolTipService.ToolTip="倍速"/>
           <TextBlock x:Name="ResolutionText" Foreground="#FFB26B" FontSize="13" FontWeight="SemiBold"
                      VerticalAlignment="Center"/>
           <TextBlock x:Name="PlayerStats" Foreground="#FFB26B" FontFamily="Consolas"
@@ -491,10 +493,7 @@
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="Auto"/>
-            <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="*"/>
-            <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
@@ -505,14 +504,12 @@
           <Button Grid.Column="2" Content="⏭" FontSize="15" Padding="10,4" Click="OnNextEpisode" ToolTipService.ToolTip="下一集"/>
           <TextBlock Grid.Column="3" x:Name="TimeText" Text="00:00 / 00:00" Foreground="White"
                      VerticalAlignment="Center" Margin="14,0"/>
-          <Button Grid.Column="7" x:Name="SpeedBtn" Content="1x" Click="OnSpeedBtnClick"
-                  ToolTipService.ToolTip="倍速"/>
-          <Slider Grid.Column="8" x:Name="VolumeSlider" Width="90" Minimum="0" Maximum="100" Value="100"
+          <Slider Grid.Column="5" x:Name="VolumeSlider" Width="90" Minimum="0" Maximum="100" Value="100"
                   VerticalAlignment="Center" Margin="8,0,0,0" ValueChanged="OnVolumeChanged"
                   ToolTipService.ToolTip="音量（上下方向键）"/>
-          <Button Grid.Column="9" x:Name="EpisodeBtn" Content="选集" Margin="8,0,0,0" Click="OnToggleEpisodePanel"/>
-          <Button Grid.Column="10" Content="小窗" Margin="8,0" Click="OnMini"/>
-          <Button Grid.Column="11" Content="全屏" Click="OnFullscreen"/>
+          <Button Grid.Column="6" x:Name="EpisodeBtn" Content="选集" Margin="8,0,0,0" Click="OnToggleEpisodePanel"/>
+          <Button Grid.Column="7" Content="小窗" Margin="8,0" Click="OnMini"/>
+          <Button Grid.Column="8" Content="全屏" Click="OnFullscreen"/>
         </Grid>
       </StackPanel>
       <!-- 选集面板：右侧滑出，点集直接切 -->
@@ -545,22 +542,43 @@
                   </StackPanel>
                 </Border>
               </StackPanel>
-              <Border Grid.Column="1" x:Name="RightPanel" Height="540" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="20,16" VerticalAlignment="Top">
-                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
-                <StackPanel Spacing="12">
-                  <TextBlock x:Name="DetailSource" Foreground="#6B6F76" FontSize="13" TextWrapping="Wrap"/>
-                  <TextBlock Text="线路" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E"/>
-                  <StackPanel x:Name="FlagBar" Spacing="8"/>
+              <Grid Grid.Column="1" Height="540" VerticalAlignment="Top">
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="196"/>
+                  <RowDefinition Height="12"/>
+                  <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <!-- 线路固定小框：高度固定、框内滚动，与选集分开 -->
+                <Border Grid.Row="0" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="20,14">
                   <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock Text="选集" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E" VerticalAlignment="Center"/>
-                    <Button Grid.Column="1" x:Name="ReverseBtn" Style="{StaticResource ChipBtn}" Content="倒序" Click="OnReverseEpisodes"/>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <StackPanel Spacing="6">
+                      <TextBlock x:Name="DetailSource" Foreground="#6B6F76" FontSize="13" TextWrapping="Wrap"/>
+                      <TextBlock Text="线路" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E"/>
+                    </StackPanel>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,8,6,0">
+                      <StackPanel x:Name="FlagBar" Spacing="8"/>
+                    </ScrollViewer>
                   </Grid>
-                  <StackPanel x:Name="EpisodeGroupBar" Spacing="8"/>
-                  <StackPanel x:Name="EpisodeList" Spacing="8"/>
-                </StackPanel>
-                </ScrollViewer>
-              </Border>
+                </Border>
+                <!-- 选集框：独立滚动 -->
+                <Border Grid.Row="2" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="20,14">
+                  <Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <StackPanel Spacing="10">
+                      <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <TextBlock Text="选集" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" x:Name="ReverseBtn" Style="{StaticResource ChipBtn}" Content="倒序" Click="OnReverseEpisodes"/>
+                      </Grid>
+                      <StackPanel x:Name="EpisodeGroupBar" Spacing="8"/>
+                    </StackPanel>
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,10,6,0">
+                      <StackPanel x:Name="EpisodeList" Spacing="8"/>
+                    </ScrollViewer>
+                  </Grid>
+                </Border>
+              </Grid>
             </Grid>
           </StackPanel>
         </ScrollViewer>

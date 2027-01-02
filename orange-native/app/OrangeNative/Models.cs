@@ -1,11 +1,16 @@
 using System;
 using System.Linq;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.Storage.Streams;
 
 namespace OrangeNative;
 
@@ -369,8 +374,53 @@ public sealed class PlaySource
 /// 本机代理地址（带防盗链头、缩放），界面显示优先用 DisplayPic/DisplayPicSlide。
 /// 原始地址保留是为了收藏/历史回写时不把 127.0.0.1 旧端口存进 store。
 /// </summary>
-public sealed class Vod
+/// <summary>
+/// 海报下载器：不用 BitmapImage(Uri) 直连——真机海报全空白（本机代理
+/// 地址 WinRT 图片栈拉不到 / 上游 webp 解不了）。改 HttpClient 自己下
+/// 字节（本机 sidecar 通道已验证可达）再 SetSourceAsync，代理失败
+/// 自动换原始地址。并发封顶防首屏几十张一起抢带宽。
+/// </summary>
+public static class PosterLoader
 {
+    private static readonly HttpClient Http = new()
+    { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly SemaphoreSlim Gate = new(8);
+
+    public static async Task<BitmapImage?> LoadAsync(
+        IEnumerable<string> urls, int decodeWidth = 720)
+    {
+        foreach (var url in urls)
+        {
+            if (string.IsNullOrEmpty(url) ||
+                !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
+                continue;
+            await Gate.WaitAsync();
+            try
+            {
+                var bytes = await Http.GetByteArrayAsync(url);
+                if (bytes.Length < 100) continue;
+                var img = new BitmapImage { DecodePixelWidth = decodeWidth };
+                using var stream = new InMemoryRandomAccessStream();
+                using (var writer = new DataWriter(stream))
+                {
+                    writer.WriteBytes(bytes);
+                    await writer.StoreAsync();
+                    writer.DetachStream();
+                }
+                stream.Seek(0);
+                await img.SetSourceAsync(stream);
+                return img;
+            }
+            catch { /* 换下一个地址 */ }
+            finally { Gate.Release(); }
+        }
+        return null;
+    }
+}
+
+public sealed class Vod : INotifyPropertyChanged
+{
+    public event PropertyChangedEventHandler? PropertyChanged;
     [JsonPropertyName("id")]
     [JsonConverter(typeof(FlexibleStringConverter))]
     public string Id { get; set; } = "";
@@ -460,7 +510,8 @@ public sealed class Vod
     }
     private BitmapImage? _posterImage;
     private string _posterImageUrl = "";
-    /// <summary>海报图对象（字符串绑定 Image.Source 在 WinUI 不可靠，首页曾只剩占位）。</summary>
+    private bool _posterLoading;
+    /// <summary>海报图对象：首次绑定时异步下载（代理→原始兜底），下好通知刷新。</summary>
     [JsonIgnore]
     public BitmapImage? PosterImage
     {
@@ -468,14 +519,26 @@ public sealed class Vod
         {
             var url = DisplayPic;
             if (string.IsNullOrEmpty(url)) return null;
-            if (_posterImage != null && _posterImageUrl == url) return _posterImage;
-            try
+            if (_posterImageUrl != url && !_posterLoading)
             {
-                _posterImage = new BitmapImage(new Uri(url)) { DecodePixelWidth = 720 };
+                _posterLoading = true;
                 _posterImageUrl = url;
+                _ = LoadPosterAsync(url);
             }
-            catch { _posterImage = null; _posterImageUrl = url; }
             return _posterImage;
+        }
+    }
+
+    private async Task LoadPosterAsync(string url)
+    {
+        var img = await PosterLoader.LoadAsync(
+            new[] { url, NormalizePic(Pic) });
+        _posterLoading = false;
+        if (img != null && _posterImageUrl == url)
+        {
+            _posterImage = img;
+            PropertyChanged?.Invoke(this,
+                new PropertyChangedEventArgs(nameof(PosterImage)));
         }
     }
 

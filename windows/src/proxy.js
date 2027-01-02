@@ -10,6 +10,34 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { rewriteM3u8, filterAdSegments, isPlaceholderImage } = require('./core');
+const { spawn } = require('child_process');
+let ffmpegExePath = '';
+try { ffmpegExePath = require('./transcode').ffmpegExe(); } catch (_) {}
+
+// webp/avif 海报转 jpg（原生版 WinUI 解不了 webp）：内置 ffmpeg 管道转
+function webpToJpeg(buf) {
+  return new Promise((resolve) => {
+    if (!ffmpegExePath) { resolve(null); return; }
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    try {
+      const ff = spawn(ffmpegExePath,
+        ['-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'],
+        { windowsHide: true });
+      const chunks = [];
+      const timer = setTimeout(() => { try { ff.kill(); } catch (_) {} finish(null); }, 8000);
+      ff.stdout.on('data', (c) => chunks.push(c));
+      ff.on('error', () => { clearTimeout(timer); finish(null); });
+      ff.on('close', (code) => {
+        clearTimeout(timer);
+        const out = Buffer.concat(chunks);
+        finish(code === 0 && out.length > 100 && out[0] === 0xff && out[1] === 0xd8 ? out : null);
+      });
+      ff.stdin.on('error', () => {});
+      ff.stdin.end(buf);
+    } catch (_) { finish(null); }
+  });
+}
 
 // 内存缓存封顶 48MB（原 96MB）：分片预取 4 片+海报够用，任务管理器里少占一截；
 // 海报有落盘缓存兜底，淘汰了读盘秒出不降速
@@ -120,6 +148,10 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
     if (!dir) return '';
     return path.join(dir, crypto.createHash('sha1').update(key).digest('hex'));
   }
+  // webp/avif 原生版 WinUI 解不了，缓存里有也当没有、重新找 jpg
+  const isWebpBuf = (buf, type) => /image\/(webp|avif)/i.test(type || '')
+    || (buf.length > 12 && buf.subarray(0, 4).toString('latin1') === 'RIFF'
+      && buf.subarray(8, 12).toString('latin1') === 'WEBP');
   async function posterDiskGet(key) {
     const file = posterFile(key);
     if (!file) return null;
@@ -132,6 +164,7 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
       const meta = JSON.parse(metaRaw || '{}');
       const savedAt = Number(meta.savedAt) || (await fs.promises.stat(file)).mtimeMs;
       if (Date.now() - savedAt > POSTER_TTL_MS) return null;
+      if (isWebpBuf(buf, meta.contentType || '')) return null;
       if (isPlaceholderImage(buf, meta.url || '')) {
         fs.promises.unlink(file).catch(() => {});
         fs.promises.unlink(`${file}.json`).catch(() => {});
@@ -358,7 +391,7 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
     // 否则落盘缓存永远对不上、历史海报每次重启全重下（Gong 真机慢）。
     const key = `${targetUrl}\nw=${width}`;
     const hit = cacheGet(key);
-    if (hit && !isPlaceholderImage(hit.buf, targetUrl)) { sendBuffer(res, hit); return; }
+    if (hit && !isWebpBuf(hit.buf, hit.contentType) && !isPlaceholderImage(hit.buf, targetUrl)) { sendBuffer(res, hit); return; }
     let diskHit = await posterDiskGet(key);
     if (!diskHit) {
       // 旧版键（带头/540 宽）落盘的图也认，命中后迁到新键，不白重下
@@ -411,7 +444,9 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
       const sig = `${url}\n${JSON.stringify(headers)}`;
       if (!seen.has(sig)) { seen.add(sig); attempts.push([url, headers]); }
     };
-    add(targetUrl, { 'User-Agent': userAgent, Accept: 'image/jpeg,image/png,image/webp,image/*,*/*;q=0.8', ...given });
+    // Accept 不带 webp/avif：原生版 WinUI 解不了 webp，海报全空白；
+    // given 里的 Accept 也不能盖掉这一条
+    add(targetUrl, { 'User-Agent': userAgent, ...given, Accept: 'image/jpeg,image/png,image/gif,image/*;q=0.8,*/*;q=0.5' });
     if (/doubanio\.com/i.test(targetUrl)) {
       add(targetUrl, { 'User-Agent': userAgent, Referer: 'https://movie.douban.com/' });
     }
@@ -444,6 +479,8 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
       const entry = { buf, contentType: type || 'image/jpeg', size: buf.length };
       // 200 但不是真图（防盗链占位/错误页）：先留兜底，继续换头找真图
       if (!looksImage(buf, type)) { if (!fallback) fallback = entry; return false; }
+      // webp/avif 原生版解不了：只留兜底，继续竞速找 jpg/png（weserv 输出 jpg）
+      if (isWebpBuf(buf, type)) { if (!fallback) fallback = entry; return false; }
       // 站方占位图标（如大大的「18」小方图）：同样只兜底不缓存，
       // 渲染层识别后会去详情/多站找真海报自愈
       if (isPlaceholderImage(buf, targetUrl)) { if (!fallback) fallback = entry; return false; }
@@ -492,6 +529,15 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
         acceptEntry(buf, type);
       });
       if (done) return result;
+    }
+    if (fallback && isWebpBuf(fallback.buf, fallback.contentType)) {
+      const jpg = await webpToJpeg(fallback.buf);
+      if (jpg) {
+        const entry = { buf: jpg, contentType: 'image/jpeg', size: jpg.length, url: targetUrl };
+        cachePut(key, entry);
+        posterDiskPut(key, entry);
+        return { entry };
+      }
     }
     if (fallback) return { entry: fallback, noCache: true };
     return null;
