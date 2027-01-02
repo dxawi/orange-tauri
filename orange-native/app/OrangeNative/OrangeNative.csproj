@@ -15,7 +15,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Version>0.7.4</Version>
+    <Version>0.7.5</Version>
     <ApplicationIcon>orange.ico</ApplicationIcon>
     <!-- 瘦身（2027-01-01）：只保留中英文卫星资源，其余语言在 workflow
          组包后按目录再清一遍（WinAppSDK 的 .mui 不受此属性管）。 -->

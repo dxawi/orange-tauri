@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.4";
+    private const string AppVersion = "0.7.5";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -130,6 +130,7 @@ public sealed partial class MainWindow : Window
             _sidePanelW = DetailSidePanel.ActualWidth;
             BuildFlagBar(); RenderEpisodes();
         };
+        ContentScroll.SizeChanged += (_, _) => SyncBannerWidth();
         // 列表下滑接近底部自动加载下一页，不用点「加载更多」
         ContentScroll.ViewChanged += (_, _) =>
         {
@@ -210,22 +211,60 @@ public sealed partial class MainWindow : Window
         OverlayHost.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         InlinePlayerHost.Visibility = overlay ? Visibility.Collapsed : Visibility.Visible;
         DetailPosterHost.Visibility = Visibility.Collapsed;
+        if (overlay)
+        {
+            PlayerRoot.Width = double.NaN;
+            PlayerRoot.Height = double.NaN;
+        }
+        else SyncDetailHeights();
     }
 
+    private static void SetWidthIfChanged(FrameworkElement el, double w)
+    {
+        if (double.IsNaN(el.Width) || Math.Abs(el.Width - w) > 1) el.Width = w;
+    }
+
+    // 详情页显式像素定宽（v0.7.5 修 v0.7.4 回归）：v0.7.3 把右列改成
+    // star+MinWidth/MaxWidth 后，DetailMainGrid 在 ScrollViewer/StackPanel
+    // 里按播放器宿主的内容期望尺寸量宽，左列撑满整宽、右侧线路/选集
+    // 被挤出屏幕，画面只剩右半边。改由代码按窗口实际宽度算左右像素宽
+    // 并逐个钉死宿主宽度，不再依赖 star 列在无限测量下的分配。
     private void SyncDetailHeights()
     {
-        double leftW = DetailLeftCol.ActualWidth;
-        if (leftW < 320) return;
+        double total = DetailLayer.ActualWidth - 48; // DetailScroll 左右 Padding 24
+        if (total < 700) return;
+        double rightW = Math.Clamp(total * 0.33, 380, 470);
+        if (total - rightW - 16 < 420) rightW = Math.Max(320, total - 436);
+        double leftW = total - rightW - 16;
+        SetWidthIfChanged(DetailContentStack, total);
+        SetWidthIfChanged(DetailMainGrid, total);
+        if (Math.Abs(DetailLeftCol.Width.Value - leftW) > 1)
+            DetailLeftCol.Width = new GridLength(leftW);
+        if (Math.Abs(DetailRightCol.Width.Value - rightW) > 1)
+            DetailRightCol.Width = new GridLength(rightW);
+        SetWidthIfChanged(DetailLeftStack, leftW);
+        SetWidthIfChanged(DetailPosterHost, leftW);
+        SetWidthIfChanged(InlinePlayerHost, leftW);
+        SetWidthIfChanged(DetailSidePanel, rightW);
         double introH = DetailIntroCard.ActualHeight;
         double h = leftW * 9.0 / 16.0;
         double cap = Math.Max(492, DetailLayer.ActualHeight - 140 - introH);
         h = Math.Clamp(h, 492, cap);
         if (Math.Abs(InlinePlayerHost.Height - h) > 1)
             InlinePlayerHost.Height = h;
+        // 内嵌时播放器根与宿主同宽同高，SwapChainPanel 随之拿到正确尺寸，
+        // libmpv 画面完整居中，不再右偏只剩半边
+        if (!_fullscreen && !_mini &&
+            ReferenceEquals(PlayerRoot.Parent, InlinePlayerHost))
+        {
+            SetWidthIfChanged(PlayerRoot, leftW);
+            if (double.IsNaN(PlayerRoot.Height) ||
+                Math.Abs(PlayerRoot.Height - h) > 1)
+                PlayerRoot.Height = h;
+        }
         // 右侧线路+选集总高与播放器一致，顶部和底部对齐（简介在下方铺满总宽）
-        double sideH = h;
-        if (Math.Abs(DetailSidePanel.Height - sideH) > 1)
-            DetailSidePanel.Height = sideH;
+        if (Math.Abs(DetailSidePanel.Height - h) > 1)
+            DetailSidePanel.Height = h;
     }
 
     private async Task BootAsync()
@@ -305,6 +344,19 @@ public sealed partial class MainWindow : Window
     }
 
 
+    // 横幅左右边缘与下方小海报排对齐（Gong 定版）：海报卡 178 宽+8 间距，
+    // 按可用宽度算一排几张，横幅宽度钉成整排小海报的实际宽度，
+    // 不比小海报排宽出一截，大海报完整收在横幅内、右边缘对齐
+    private void SyncBannerWidth()
+    {
+        double avail = Math.Min(1400, ContentScroll.ActualWidth - 64);
+        if (avail < 200) return;
+        int cols = Math.Max(1, (int)((avail + 8) / 186));
+        double w = cols * 186 - 8;
+        if (double.IsNaN(Banner.Width) || Math.Abs(Banner.Width - w) > 1)
+            Banner.Width = w;
+    }
+
     private void ShowPosters(List<Vod> list, string title,
         bool showBanner = true, bool keepScroll = false)
     {
@@ -326,16 +378,20 @@ public sealed partial class MainWindow : Window
             BannerTitle.Text = _bannerVod.Name;
             BannerRemark.Text = _bannerVod.Remark;
             var bannerVod = _bannerVod;
-            BannerImage.Source = null;
+            BannerImage.Source = null; BannerBackdrop.Source = null;
             _ = PosterLoader.LoadAsync(new[] { bannerVod.DisplayPicSlide,
                 Vod.NormalizePic(bannerVod.PicSlide), Vod.NormalizePic(bannerVod.Pic) }, 720)
                 .ContinueWith(t =>
                 {
                     if (_bannerVod == bannerVod && t.Result != null)
+                    {
+                        BannerBackdrop.Source = t.Result;
                         BannerImage.Source = t.Result;
+                    }
                 }, TaskScheduler.FromCurrentSynchronizationContext());
         }
         else Banner.Visibility = Visibility.Collapsed;
+        SyncBannerWidth();
         if (!keepScroll) ContentScroll.ChangeView(null, 0, null);
     }
 
@@ -779,6 +835,7 @@ public sealed partial class MainWindow : Window
         DetailPosterHost.Visibility = Visibility.Collapsed;
         if (!_fullscreen && !_mini) MovePlayer(false);
         InlinePlayerHost.Visibility = Visibility.Visible;
+        DispatcherQueue.TryEnqueue(() => SyncDetailHeights());
         PlayerHint.Visibility = Visibility.Visible;
         PlayerHint.Text = "正在加载…";
         try
