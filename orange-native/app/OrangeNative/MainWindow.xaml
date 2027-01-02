@@ -147,6 +147,23 @@
           </Setter.Value>
         </Setter>
       </Style>
+      <!-- 自绘下拉行：无 VisualState 模板，悬停代码改色不被默认模板覆盖 -->
+      <Style x:Key="HoverRowBtn" TargetType="Button">
+        <Setter Property="Background" Value="#FFFDF9"/>
+        <Setter Property="Foreground" Value="#2B2B2E"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="Template"><Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8">
+              <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"
+                                Margin="{TemplateBinding Padding}"
+                                Content="{TemplateBinding Content}"/>
+            </Border>
+          </ControlTemplate></Setter.Value></Setter>
+      </Style>
       <!-- 分类文字页签：选中深橙字+橙下划线（代码设置边框底） -->
       <Style x:Key="CatBtn" TargetType="Button">
         <Setter Property="Background" Value="Transparent"/>

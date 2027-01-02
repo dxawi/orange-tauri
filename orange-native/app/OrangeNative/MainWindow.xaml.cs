@@ -348,19 +348,23 @@ public sealed partial class MainWindow : Window
     }
 
     // 自绘下拉行：悬停用代码事件直接改色（ComboBox 模板 PointerOver 真机不生效）
-    private static Button HoverRow(string text, bool selected, Action onClick)
+    private Button HoverRow(string text, bool selected, Action onClick)
     {
         var normal = new Microsoft.UI.Xaml.Media.SolidColorBrush(
             Windows.UI.Color.FromArgb(255, selected ? (byte)255 : (byte)255,
                 selected ? (byte)237 : (byte)253, selected ? (byte)213 : (byte)249));
+        // 悬停比当前站更深一档，两者能区分；移开恢复
         var hover = new Microsoft.UI.Xaml.Media.SolidColorBrush(
-            Windows.UI.Color.FromArgb(255, 255, 227, 194));
+            Windows.UI.Color.FromArgb(255, 253, 186, 116));
         var ink = new Microsoft.UI.Xaml.Media.SolidColorBrush(
             Windows.UI.Color.FromArgb(255, 43, 43, 46));
         var orange = new Microsoft.UI.Xaml.Media.SolidColorBrush(
             Windows.UI.Color.FromArgb(255, 194, 65, 12));
         var b = new Button
         {
+            // 默认 Button 模板 PointerOver 会盖掉代码设的 Background，
+            // 悬停跟随真机不生效；用无 VisualState 的自绘模板
+            Style = (Style)RootGrid.Resources["HoverRowBtn"],
             Content = text,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
@@ -369,9 +373,12 @@ public sealed partial class MainWindow : Window
             BorderThickness = new Thickness(0),
             Background = normal,
             Foreground = selected ? orange : ink,
+            FontWeight = selected ? Microsoft.UI.Text.FontWeights.Bold
+                                  : Microsoft.UI.Text.FontWeights.Normal,
             FontSize = 14,
         };
         b.PointerEntered += (_, _) => { b.Background = hover; b.Foreground = orange; };
+        b.PointerMoved += (_, _) => { b.Background = hover; b.Foreground = orange; };
         b.PointerExited += (_, _) => { b.Background = normal; b.Foreground = selected ? orange : ink; };
         b.Click += (_, _) => onClick();
         return b;
