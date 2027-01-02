@@ -43,8 +43,15 @@ function webpToJpeg(buf) {
 // 海报有落盘缓存兜底，淘汰了读盘秒出不降速
 const CACHE_MAX_BYTES = 48 * 1024 * 1024;
 const CACHE_ENTRY_MAX = 8 * 1024 * 1024;
-const PREFETCH_VOD = 4; // 预取后续 4 片并行（2026-12-30 播放提速），卡顿衔接更稳
+const PREFETCH_VOD = 4; // 预取后续 4 片（排队限并发，见下），卡顿衔接更稳
 const PREFETCH_LIVE = 3;
+// 预取并发封顶 2：旧版 4 片预取与正式分片同时抢同一 CDN 带宽/连接，
+// 正式片被拖慢、hls.js 超时后整片重来。正式分片到达时还会取消
+// 在途预取让路，播完这一片再重新预取后面。
+const PREFETCH_CONCURRENCY = 2;
+// 正式分片慢连接并行补救：首连接 3 秒没下完就再开一条同片连接
+// 竞速，先到者胜、败者掐断。单连接被 CDN 限速/挂住时不用干等
+// hls.js 15 秒超时后整片重拉（v1.0.11 真机仍卡的一因）。
 // 网盘大文件（夸克/阿里等单连接限速明显）：连接开多并行拉，
 // 任一连接被限速不拖住整条流；单次多给一些，播放器少重新发 Range。
 const RANGE_CHUNK = 2 * 1024 * 1024;
@@ -58,7 +65,7 @@ const httpsAgent = new https.Agent({
   keepAlive: true, maxSockets: 32, maxFreeSockets: 16, timeout: 60000, scheduling: 'lifo',
 });
 
-function upstreamRequest(url, headers, range, redirects = 5, timeoutMs = 60000) {
+function upstreamRequest(url, headers, range, redirects = 5, timeoutMs = 60000, useDefaultAgent = false) {
   return new Promise((resolve, reject) => {
     let u;
     try { u = new URL(url); } catch (e) { reject(e); return; }
@@ -72,7 +79,7 @@ function upstreamRequest(url, headers, range, redirects = 5, timeoutMs = 60000) 
       method: 'GET',
       headers: reqHeaders,
       rejectUnauthorized: false,
-      agent: u.protocol === 'https:' ? httpsAgent : httpAgent,
+      agent: useDefaultAgent ? undefined : (u.protocol === 'https:' ? httpsAgent : httpAgent),
       autoSelectFamily: true,
     }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirects > 0) {
@@ -83,19 +90,28 @@ function upstreamRequest(url, headers, range, redirects = 5, timeoutMs = 60000) 
       resolve({ res, finalUrl: url, req });
     });
     req.on('socket', (socket) => { try { socket.setNoDelay(true); } catch (_) {} });
-    req.on('error', reject);
+    req.on('error', (e) => {
+      // 个别 CDN 对 keepAlive 复用连接 TLS 握手异常（EPROTO wrong
+      // version，剧踪 XG 线实测）：换默认 agent 新连接重试一次
+      if (e && e.code === 'EPROTO' && !useDefaultAgent) {
+        resolve(upstreamRequest(url, headers, range, redirects, timeoutMs, true));
+        return;
+      }
+      reject(e);
+    });
     // socket 空闲超时：CDN 偶尔停顿别 30 秒就掐断整条流
     req.setTimeout(timeoutMs, () => req.destroy(new Error('上游超时')));
     req.end();
   });
 }
 
-function collect(res, cap) {
+function collect(res, cap, onData) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     res.on('data', (c) => {
       size += c.length;
+      if (onData) onData(size);
       if (cap && size > cap) { res.destroy(); reject(new Error('too large')); return; }
       chunks.push(c);
     });
@@ -106,7 +122,7 @@ function collect(res, cap) {
 
 function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir }) {
   const cache = new Map(); // key -> {buf, contentType, size}
-  const inflight = new Map(); // key -> Promise<entry|null>
+  const inflight = new Map(); // key -> 预取任务 {promise,reqs,abort,cancelled}
   const imageInflight = new Map(); // 海报 key -> Promise<{entry,noCache}|null>，同图并发只拉一次
   const playlists = new Map(); // segKey -> {urls, headers, live}
   let cacheBytes = 0;
@@ -208,27 +224,79 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
   }
 
   // 预取一个分片进缓存（已缓存/已在拉则跳过）。失败静默，正式请求时会自己拉。
+  // 限并发排队：同时最多 2 条预取连接，不与正式分片抢满带宽。
+  const prefetchQueue = [];
+  let prefetchActive = 0;
+  function pumpPrefetch() {
+    while (prefetchActive < PREFETCH_CONCURRENCY && prefetchQueue.length) {
+      const task = prefetchQueue.shift();
+      task.queued = false;
+      if (task.cancelled) continue;
+      prefetchActive += 1;
+      task.run().finally(() => { prefetchActive -= 1; pumpPrefetch(); });
+    }
+  }
   function prefetch(url, headers) {
     const key = keyOf(url, headers);
-    if (cache.has(key) || inflight.has(key)) return inflight.get(key);
-    const p = (async () => {
+    if (cache.has(key)) return Promise.resolve(cache.get(key));
+    const existing = inflight.get(key);
+    if (existing) return existing.promise;
+    const task = {
+      key, url, headers, reqs: new Set(), cancelled: false, queued: true, promise: null, run: null,
+      abort() {
+        this.cancelled = true;
+        for (const r of this.reqs) { try { r.destroy(); } catch (_) {} }
+      },
+    };
+    task.promise = new Promise((resolve) => { task.resolve = resolve; });
+    task.run = async () => {
       try {
-        const { res } = await upstreamRequest(url, { 'User-Agent': userAgent, ...headers }, null, 5, 20000);
-        if (res.statusCode !== 200) { res.resume(); return null; }
+        if (task.cancelled) { task.resolve(null); return; }
+        const { res, req } = await upstreamRequest(
+          url, { 'User-Agent': userAgent, ...headers }, null, 5, 10000);
+        task.reqs.add(req);
+        if (task.cancelled) { try { req.destroy(); } catch (_) {} task.resolve(null); return; }
+        if (res.statusCode !== 200) { res.resume(); task.resolve(null); return; }
         const declared = Number(res.headers['content-length'] || 0);
-        if (declared > CACHE_ENTRY_MAX) { res.destroy(); return null; }
-        const buf = await collect(res, CACHE_ENTRY_MAX);
-        const entry = { buf, contentType: res.headers['content-type'] || '', size: buf.length };
-        cachePut(key, entry);
-        return entry;
+        if (declared > CACHE_ENTRY_MAX) { res.destroy(); task.resolve(null); return; }
+        // 预取总时限 20 秒：慢滴连接别长期占着预取槽和带宽
+        const deadline = setTimeout(() => { try { req.destroy(); } catch (_) {} }, 20000);
+        try {
+          const buf = await collect(res, CACHE_ENTRY_MAX);
+          if (declared && buf.length !== declared) { task.resolve(null); return; }
+          const entry = { buf, contentType: res.headers['content-type'] || '', size: buf.length };
+          if (!task.cancelled) cachePut(key, entry);
+          task.resolve(task.cancelled ? null : entry);
+        } finally { clearTimeout(deadline); }
       } catch (_) {
-        return null;
+        task.resolve(null);
       } finally {
-        inflight.delete(key);
+        if (inflight.get(key) === task) inflight.delete(key);
       }
-    })();
-    inflight.set(key, p);
-    return p;
+    };
+    inflight.set(key, task);
+    prefetchQueue.push(task);
+    pumpPrefetch();
+    return task.promise;
+  }
+  // 正式分片让路：取消除它自己以外的在途/排队预取，带宽全给正式片；
+  // 正式片交付后 prefetchNext 会重新排后面的片。
+  function cancelPrefetchesExcept(exceptKey) {
+    for (const task of [...inflight.values()]) {
+      if (task.key === exceptKey) continue;
+      task.abort();
+      if (task.queued) {
+        // 排队任务被取消后 run 永远不会执行，必须手动收尾，
+        // 否则正式请求加入这个死 promise 要等竞速计时才自救
+        task.queued = false;
+        if (inflight.get(task.key) === task) inflight.delete(task.key);
+        task.resolve(null);
+      }
+    }
+    for (let i = prefetchQueue.length - 1; i >= 0; i--) {
+      if (prefetchQueue[i].key !== exceptKey) prefetchQueue.splice(i, 1);
+    }
+    pumpPrefetch();
   }
 
   function prefetchNext(url, headers) {
@@ -564,68 +632,6 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
     return null;
   }
 
-  // 已知 HLS 分片（播放列表里登记过的地址）整片拉完再给播放器：
-  // hls.js 本来就要整片才 append，边流边给没收益；整片缓冲后
-  // 中途断流、截断、CDN 5xx 都能在代理层换连接重试，播放器
-  // 无感。旧版边转发边缓存，断流直接 res.destroy()，hls.js
-  // 反复重试同一片、缓冲耗尽后画面冻住等看门狗（突然中断）。
-  async function fetchSegmentBuffered(clientRes, targetUrl, headers) {
-    let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (clientRes.destroyed) return null;
-      if (attempt > 0) await new Promise((r) => setTimeout(r, attempt * 500));
-      let upReq = null;
-      const onClose = () => { try { if (upReq) upReq.destroy(); } catch (_) {} };
-      clientRes.on('close', onClose);
-      try {
-        const got = await upstreamRequest(targetUrl, headers, null, 5, 25000);
-        upReq = got.req;
-        const upstream = got.res;
-        if (upstream.statusCode >= 500 || upstream.statusCode === 429) {
-          upstream.resume();
-          lastErr = new Error(`分片上游 ${upstream.statusCode}`);
-          continue;
-        }
-        if (upstream.statusCode !== 200) {
-          // 403 等交给下面的通用路径换头处理，这里不吞
-          upstream.resume();
-          return null;
-        }
-        const declared = Number(upstream.headers['content-length'] || 0);
-        if (declared > CACHE_ENTRY_MAX) {
-          // 超大分片不整片缓冲，交回通用流式路径（已拿到的响应直接用）
-          return { stream: got };
-        }
-        const buf = await collect(upstream, CACHE_ENTRY_MAX);
-        if (declared && buf.length !== declared) {
-          lastErr = new Error('分片截断');
-          continue; // 换连接重拉整片
-        }
-        if (!buf.length) { lastErr = new Error('分片为空'); continue; }
-        return {
-          entry: {
-            buf,
-            contentType: upstream.headers['content-type'] || 'video/mp2t',
-            size: buf.length,
-          },
-        };
-      } catch (e) {
-        lastErr = e;
-        if (clientRes.destroyed) return null;
-        // 整片超时说明线路很慢，再重试只会叠加等待，交回通用路径
-        if (/上游超时/.test(String((e && e.message) || e)) && attempt >= 1) break;
-      } finally {
-        clientRes.removeListener('close', onClose);
-      }
-    }
-    if (lastErr) {
-      // 三次都失败也别直接判死：返回 null 让通用路径再试一次并
-      // 把真实状态码给 hls.js，它的重试/换线阶梯接着走
-      return null;
-    }
-    return null;
-  }
-
   async function handleStream(req, res, targetUrl, headersIn, imageWidth) {
     // 播放器切集/拖动/关小窗会掐断本地连接，往已断的 res 写抛 write EOF/EPIPE；
     // res 没有 error 监听时是未捕获异常，Electron 弹崩溃框。断流静默即可。
@@ -646,19 +652,20 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
       return;
     }
 
-    // 分片缓存命中 / 预取在途：直接给，不再等上游
+    // 第一版路径（v0.2.4-v1.0.5 真机没卡过）：分片边下边流式
+    // 转发给 hls.js（下面 teeCache），播放器持续收到数据。
+    // v1.0.10 改整片缓冲完才给首字节 + 15 秒分片超时，慢片被
+    // 反复掐断重拉播到一半卡住——回退流式，只保留预取让路。
     if (!range && !looksM3u8Url) {
       const key = keyOf(targetUrl, headersIn || {});
       const hit = cacheGet(key);
       if (hit) { sendBuffer(res, hit); prefetchNext(targetUrl, headersIn || {}); return; }
+      if (playlists.has(key)) cancelPrefetchesExcept(key);
       const flying = inflight.get(key);
-      if (flying) {
-        // 预取在途只等 8 秒：预取连接被 CDN 挂住时旧版死等到 60 秒
-        // 超时，播放缓冲在这期间耗尽、画面冻住（突然中断主因之一）。
-        // 等不到就自己另开连接拉这一片，预取那条回来只进缓存。
+      if (flying && !flying.queued) {
         const entry = await Promise.race([
-          flying,
-          new Promise((r) => setTimeout(() => r(null), 8000)),
+          flying.promise,
+          new Promise((r) => setTimeout(() => r(null), 3000)),
         ]);
         if (entry && !res.destroyed) {
           sendBuffer(res, entry);
@@ -666,33 +673,13 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
           return;
         }
         if (res.destroyed) return;
+      } else if (flying && flying.queued) {
+        flying.abort();
+        flying.queued = false;
+        inflight.delete(key);
+        flying.resolve(null);
+        pumpPrefetch();
       }
-    }
-
-    // 已知 HLS 分片整片缓冲+代理层重试（断流/截断/5xx 不冻画面）
-    if (!range && !looksM3u8Url && playlists.has(keyOf(targetUrl, headersIn || {}))) {
-      const got = await fetchSegmentBuffered(res, targetUrl, headers);
-      if (res.destroyed) return;
-      if (got && got.entry) {
-        cachePut(keyOf(targetUrl, headersIn || {}), got.entry);
-        sendBuffer(res, got.entry);
-        prefetchNext(targetUrl, headersIn || {});
-        return;
-      }
-      if (got && got.stream) {
-        const upstream = got.stream.res;
-        const outHeaders = { 'Access-Control-Allow-Origin': '*' };
-        for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
-          if (upstream.headers[k]) outHeaders[k] = upstream.headers[k];
-        }
-        res.writeHead(upstream.statusCode, outHeaders);
-        res.on('close', () => { try { got.stream.req.destroy(); } catch (_) {} });
-        upstream.on('error', () => { if (!res.destroyed) res.destroy(); });
-        upstream.pipe(res);
-        prefetchNext(targetUrl, headersIn || {});
-        return;
-      }
-      // 缓冲重试没拿到（403/持续失败）：落回下面通用路径换头/报错
     }
 
     // mp4 大 Range 并行拉取（小 Range 如 HLS byte-range、探活请求走普通转发）
@@ -720,6 +707,8 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
     // 上游瞬时断连（慢线路/DNS 抖动）重试一次：hls.js 对清单/分片
     // 有重试，但原生 mp4 和清单首拉没有，一次 ECONNRESET 就整条线
     // 判死换线。只重试还没拿到响应的连接类错误，不重试 HTTP 状态。
+    // 切集/换线拉新清单：旧集预取立刻取消，别抢新集起播带宽
+    if (looksM3u8Url) cancelPrefetchesExcept(null);
     let upstreamResult;
     try {
       upstreamResult = await upstreamRequest(targetUrl, headers, range);

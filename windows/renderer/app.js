@@ -11,6 +11,18 @@ const state = {
 };
 let hls = null;
 let flvPlayer = null;
+// 分片在途跟踪：hls.startLoad() 不是无害的“踢一下”——它会先
+// stopLoad() 中止正在下载的分片并重置加载器（hls.js 1.7.5 源码
+// StreamController.startLoad→stopLoad→fragmentLoader.abort）。
+// v1.0.10 看门狗在慢分片下载途中反复 startLoad，等于每 6/12 秒
+// 把快下完的片掐掉从零重拉，真机播到一半卡住正在恢复。
+// 以后只在没有分片在途时才 startLoad，慢片交给代理竞速拉完。
+let hlsFragLoading = 0;
+let hlsLastFragLoadedAt = 0;
+function kickHlsLoad() {
+  if (!hls || hlsFragLoading > 0) return false;
+  try { hls.startLoad(); return true; } catch (_) { return false; }
+}
 
 function toast(msg, ms = 3200) {
   const el = $('#toast');
@@ -1061,6 +1073,7 @@ function stopPlayer(video) {
   wantPlaying = false;
   clearVideoResolution();
   if (hls) { hls.destroy(); hls = null; }
+  hlsFragLoading = 0;
   if (flvPlayer) { try { flvPlayer.destroy(); } catch (_) {} flvPlayer = null; }
   video.pause();
   video.removeAttribute('src');
@@ -1260,26 +1273,37 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         abrBandWidthUpFactor: 0.7,
         // 转码/网盘缓冲攒厚一点：上游网盘速度忽快忽慢、转码也要跑在
         // 播放前面，缓冲薄了就一卡一卡；本地分片拉取快，攒得起
-        maxBufferLength: isLive ? 30 : isTranscode ? 90 : 60,
-        maxMaxBufferLength: isLive ? 60 : isTranscode ? 180 : 120,
-        maxBufferSize: 96 * 1000 * 1000,
-        backBufferLength: isLive ? 15 : 30, // 回看缓冲减半省内存，拖回 30 秒内仍秒回
+        maxBufferLength: isLive ? 30 : isTranscode ? 90 : 90,
+        maxMaxBufferLength: isLive ? 60 : isTranscode ? 180 : 180,
+        maxBufferSize: 160 * 1000 * 1000,
+        backBufferLength: isLive ? 15 : 15, // 回看缓冲让给前向缓冲，拖回 15 秒内仍秒回
         maxStarvationDelay: 4,
         maxLoadingDelay: 4,
         liveSyncDurationCount: 3,
         liveMaxLatencyDurationCount: 6,
-        fragLoadingTimeOut: 15000,
+        // 30 秒与代理竞速总预算 28 秒对齐：旧 15 秒会在代理快拉完时
+        // 掐断本地请求、整片作废重拉。慢片由代理并行竞速补救。
+        fragLoadingTimeOut: 30000,
         fragLoadingMaxRetry: 6,
-        fragLoadingRetryDelay: 500,
-        fragLoadingMaxRetryTimeout: 4000,
-        manifestLoadingTimeOut: 10000,
+        fragLoadingRetryDelay: 1000,
+        fragLoadingMaxRetryTimeout: 8000,
+        manifestLoadingTimeOut: 15000,
         manifestLoadingMaxRetry: 3,
-        levelLoadingTimeOut: 10000,
+        levelLoadingTimeOut: 15000,
         levelLoadingMaxRetry: 4,
         nudgeMaxRetry: 3, // hls.js 官方默认
         capLevelOnFPSDrop: true, // 掉帧（画面慢半拍）自动降档，官方开关
       });
       let recoveries = 0;
+      hlsFragLoading = 0;
+      hls.on(Hls.Events.FRAG_LOADING, () => { hlsFragLoading += 1; });
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        hlsFragLoading = Math.max(0, hlsFragLoading - 1);
+        hlsLastFragLoadedAt = Date.now();
+      });
+      hls.on(Hls.Events.FRAG_LOAD_EMERGENCY_ABORTED, () => {
+        hlsFragLoading = Math.max(0, hlsFragLoading - 1);
+      });
       hls.loadSource(url);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
@@ -1299,16 +1323,18 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (seq !== attachSeq) return;
         if (!data.fatal) {
-          // 分片反复失败 hls.js 可能停住不再请求（画面冻住、手动拉
-          // 进度才恢复）。旧条件写反：缓冲快耗尽（ahead<=2 且没暂停）
-          // 时恰恰不重连，只能等缓冲见底冻住。改为缓冲薄或被暂停时
-          // 限流 startLoad 踢醒加载器；缓冲厚时不打扰它自己重试。
+          // 非 fatal 分片错误 hls.js 自己会重试；只有加载器已空闲
+          // （没有分片在途）且缓冲薄时才踢醒。有片在途时 startLoad
+          // 会中止它整片重拉，越恢复越卡（v1.0.11 真机仍卡主因）。
+          if (/frag/i.test(String(data.details || ''))) {
+            hlsFragLoading = Math.max(0, hlsFragLoading - 1);
+          }
           if (video.videoWidth > 0
             && /frag|level|manifest/i.test(String(data.details || ''))
             && (video.paused || bufferedAhead(video) < 6)
             && Date.now() - lastFragRecoverAt > 8000) {
             lastFragRecoverAt = Date.now();
-            try { hls.startLoad(); } catch (_) {}
+            kickHlsLoad();
           }
           return;
         }
@@ -1316,14 +1342,18 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
         // 但恢复要限流计数：30 秒内 fatal 超过 3 次说明这条连接
         // 救不回来，无限 startLoad 只会原地打转冻住——升级看门狗
         // 到同址重挂阶梯（保留进度），还不行再重新解析/换线。
+        hlsFragLoading = 0;
         if (video.videoWidth > 0) {
           const now = Date.now();
           fatalRecoveries = fatalRecoveries.filter((t) => now - t < 30000);
           fatalRecoveries.push(now);
           if (fatalRecoveries.length > 3) {
             fatalRecoveries = [];
-            if (wantPlaying && !stallSince) stallSince = now - 25000;
-            else if (wantPlaying) stallSince = Math.min(stallSince, now - 25000);
+            if (wantPlaying) {
+              stallStage = Math.max(stallStage, 2);
+              stallSince = stallSince
+                ? Math.min(stallSince, now - 40000) : now - 40000;
+            }
             return;
           }
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
@@ -1504,17 +1534,16 @@ async function recoverStall(video, stage) {
   const at = Math.max(0, Math.floor(video.currentTime || 0))
     + (stage >= 3 && stallRepeat >= 1 ? 3 : 0); // 同点复卡跳过坏点
   if (stage === 1) {
-    // 网络缓冲（没缓冲、没被暂停）：不 seek、不降码率、不弹提示，
-    // 但要 startLoad 踢一下——分片反复失败后 hls.js 加载器可能已
-    // 停住不再请求，旧版直接 return 没人踢它，缓冲耗尽就冻死
-    // 等 25 秒重挂。startLoad 对正在加载的 hls.js 是无害的续拉。
+    // 网络缓冲（没缓冲、没被暂停）：不 seek、不降码率、不弹提示。
+    // 有分片在途时绝不 startLoad（会中止它整片重拉）；只有加载器
+    // 空闲停住时才踢醒。慢片交给代理竞速拉完。
     if (!video.paused && bufferedAhead(video) <= 1.5) {
-      if (typeof hls !== 'undefined' && hls) { try { hls.startLoad(); } catch (_) {} }
+      kickHlsLoad();
       return;
     }
-    // 解码冻住：重连分片 + 把被暂停的 video 续上
+    // 解码冻住：续上被暂停的 video；加载器空闲才重连
     stallHint('卡住了，正在恢复…');
-    if (typeof hls !== 'undefined' && hls) { try { hls.startLoad(); } catch (_) {} }
+    kickHlsLoad();
     if (typeof flvPlayer !== 'undefined' && flvPlayer) { try { flvPlayer.load(); } catch (_) {} }
     if (video.paused) tryPlay(video);
     return;
@@ -1524,8 +1553,10 @@ async function recoverStall(video, stage) {
     // 退 seek 只会重新缓冲更卡，不动，等下一阶梯
     const ahead = bufferedAhead(video);
     if (ahead <= 3 && !video.paused) {
-      // 没缓冲不 seek，但加载器再踢一次，别干等下一阶梯
-      if (typeof hls !== 'undefined' && hls) { try { hls.startLoad(); } catch (_) {} }
+      // 没缓冲不 seek、不中止在途分片；加载器空闲才踢醒。
+      // 缓冲已见底才提示，避免频繁弹“正在恢复”打扰观影。
+      if (ahead < 1) stallHint('卡住了，正在恢复…');
+      kickHlsLoad();
       return;
     }
     stallHint('卡住了，正在恢复…');
@@ -1534,7 +1565,7 @@ async function recoverStall(video, stage) {
       if (ahead > 3) video.currentTime = video.currentTime + 1;
     } catch (_) {}
     stallLastTime = video.currentTime; // seek 跳变不算推进，别重置阶梯
-    if (typeof hls !== 'undefined' && hls) { try { hls.startLoad(); } catch (_) {} }
+    kickHlsLoad();
     tryPlay(video);
     return;
   }
@@ -1552,7 +1583,7 @@ async function recoverStall(video, stage) {
     // 退出、画面永远冻在那里（突然中断后不自愈的一因）
     stallRecoveringUntil = 0;
     wantPlaying = true;
-    stallSince = Date.now() - 40000;
+    stallSince = Date.now() - 60000;
     return;
   }
   if (stage === 4) {
@@ -1565,7 +1596,7 @@ async function recoverStall(video, stage) {
     stallRecoveringUntil = 0;
     if (ok) { resetStall(); return; }
     wantPlaying = true; // 同上：失败别让看门狗死掉
-    stallSince = Date.now() - 55000;
+    stallSince = Date.now() - 80000;
     return;
   }
   // stage 5：同线手段用尽才换线；没备线就重置阶梯周期重试同线，
@@ -1646,7 +1677,9 @@ setInterval(() => {
   // 真近结尾（3 秒内）等 ended 自动下一集，别恢复动作抢戏
   if (Number.isFinite(video.duration) && video.duration > 0
     && video.duration - video.currentTime < 3) { resetStall(); return; }
-  const thresholds = [6000, 12000, 25000, 40000, 55000];
+  // 重挂放宽到 40 秒：先让代理竞速（28 秒预算）把慢片拉完，
+  // 别在 25 秒重挂又把在途分片作废。真失效 40 秒后才重挂/换线。
+  const thresholds = [6000, 12000, 40000, 60000, 80000];
   if (!stallSince) {
     if (stallAnchorTime >= 0
       && Math.abs(video.currentTime - stallAnchorTime) <= 4
