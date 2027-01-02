@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.5.9";
+    private const string AppVersion = "0.6.0";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -134,7 +134,7 @@ public sealed partial class MainWindow : Window
             else
             {
                 SideStatus.Text = "还没配置，去设置里粘贴配置地址";
-                await LoadTmdbAsync();
+                EmptyText.Text = "还没配置，去设置里粘贴配置地址";
             }
         }
         catch (Exception ex)
@@ -166,9 +166,9 @@ public sealed partial class MainWindow : Window
             _siteIndex = 0;
             _site = _sites[0];
             SiteBtnText.Text = _site.Name;
-            await LoadHomeAsync(categoriesOnly: true); // 首页=TMDB推荐，分类留顶部
+            await LoadHomeAsync(); // 首页=当前源推荐
         }
-        else await LoadTmdbAsync();
+        else EmptyText.Text = "没有可用站，换个配置试试";
     }
 
     private async Task LoadTmdbAsync()
@@ -270,7 +270,7 @@ public sealed partial class MainWindow : Window
             _siteIndex = i;
             _site = _sites[i];
             SiteBtnText.Text = _site.Name;
-            await LoadHomeAsync(categoriesOnly: true);
+            await LoadHomeAsync();
         })).ToList();
         fly = ListFlyout(rows, 240);
         fly.ShowAt(SiteBtn);
@@ -311,7 +311,6 @@ public sealed partial class MainWindow : Window
                 CategoryBar.Children.Add(b);
             }
             _category = null; _page = 1; _pageCount = 1;
-            if (categoriesOnly) { await LoadTmdbAsync(); return; }
             LoadMoreBtn.Visibility = Visibility.Collapsed;
             var list = home.List;
             if ((list.Count == 0 || list.All(v => string.IsNullOrEmpty(v.DisplayPic)))
@@ -321,7 +320,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             foreach (var v in list) { v.SiteKey = site.Key; v.SiteName = site.Name; }
-            ShowPosters(list, site.Name);
+            ShowPosters(list, site.Name + " · 推荐");
             SideStatus.Text = site.Name + " 已加载";
         }
         catch (Exception ex) { EmptyText.Text = "加载失败：" + ex.Message; }
@@ -425,7 +424,7 @@ public sealed partial class MainWindow : Window
         LeavePlayerIfOpen();
         SettingsLayer.Visibility = Visibility.Collapsed;
         DetailLayer.Visibility = Visibility.Collapsed;
-        _ = LoadTmdbAsync(); // 主页=TMDB推荐，点海报多站搜
+        _ = LoadHomeAsync(); // 主页=当前源推荐
     }
 
     private List<Vod> VisibleSaved(List<Vod> list) => list.Where(v =>
