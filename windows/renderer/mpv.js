@@ -27,9 +27,14 @@
         set: set || function () {},
       });
     };
+    var lastSeekAt = 0, lastSeekTo = -1;
     def('currentTime', function () { return S.position; }, function (v) {
       S.position = Number(v) || 0;
-      if (S.active) invoke('mpv_seek', { seconds: S.position }).catch(function () {});
+      var now = Date.now();
+      if (S.active && Math.abs(S.position - lastSeekTo) > 0.5 && now - lastSeekAt > 300) {
+        lastSeekAt = now; lastSeekTo = S.position;
+        invoke('mpv_seek', { seconds: S.position }).catch(function () {});
+      }
     });
     def('duration', function () { return S.duration || NaN; });
     def('paused', function () { return S.paused; });
@@ -73,8 +78,8 @@
     el.load = function () {};
   }
 
+  var rectTimer = null;
   function syncRect() {
-    requestAnimationFrame(syncRect);
     if (!S.active) return;
     var wrap = document.getElementById('playerWrap');
     var mini = document.getElementById('miniPlayer');
@@ -134,7 +139,8 @@
       S.active = true; S.ended = false; S.error = ''; S.url = url;
       S.position = startAt || 0; S.duration = 0; S.width = 0; S.height = 0;
       lastRectKey = '';
-      if (!pollTimer) pollTimer = setInterval(poll, 250);
+      if (!pollTimer) pollTimer = setInterval(poll, 500);
+      if (!rectTimer) rectTimer = setInterval(syncRect, 200);
       return invoke('mpv_load', {
         url: url, headers: headers || {}, startAt: startAt || 0,
       }).then(function () {
@@ -159,13 +165,16 @@
       });
     },
     stop: function () {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      if (rectTimer) { clearInterval(rectTimer); rectTimer = null; }
       S.active = false; S.paused = true; S.ended = false; S.url = '';
       lastRectKey = '';
       invoke('mpv_stop').catch(function () {});
     },
   };
 
-  requestAnimationFrame(syncRect);
+  addEventListener('resize', syncRect);
+  addEventListener('scroll', syncRect, true);
   if (window.__TAURI__ && window.__TAURI__.event) {
     window.__TAURI__.event.listen('mpv-pointer', function (e) {
       var kind = e.payload;

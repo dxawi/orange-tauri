@@ -31,6 +31,35 @@ extern "system" {
 extern "system" {
     fn LoadLibraryW(name: *const u16) -> Hwnd;
     fn GetProcAddress(module: Hwnd, name: *const c_char) -> *mut c_void;
+    fn GetCurrentProcess() -> Hwnd;
+    fn GetProcessTimes(h: Hwnd, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> i32;
+    fn GetSystemInfo(info: *mut SystemInfo);
+}
+#[link(name = "psapi")]
+extern "system" {
+    fn GetProcessMemoryInfo(h: Hwnd, counters: *mut ProcessMemoryCounters, cb: u32) -> i32;
+}
+#[repr(C)]
+struct SystemInfo { _a: [u32; 4], _b: [usize; 3], num_processors: u32, _c: [u32; 3] }
+#[repr(C)]
+#[derive(Default)]
+struct ProcessMemoryCounters {
+    cb: u32, page_faults: u32, peak_working_set: usize, working_set: usize,
+    quota_peak_paged: usize, quota_paged: usize, quota_peak_nonpaged: usize,
+    quota_nonpaged: usize, pagefile: usize, peak_pagefile: usize,
+}
+fn process_cpu_mem() -> (u64, usize, u32) {
+    unsafe {
+        let h = GetCurrentProcess();
+        let (mut c, mut e, mut k, mut u) = (0u64, 0u64, 0u64, 0u64);
+        GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u);
+        let mut counters = ProcessMemoryCounters::default();
+        counters.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        GetProcessMemoryInfo(h, &mut counters, counters.cb);
+        let mut info = SystemInfo { _a: [0;4], _b: [0;3], num_processors: 1, _c: [0;3] };
+        GetSystemInfo(&mut info);
+        (k + u, counters.working_set, info.num_processors.max(1))
+    }
 }
 #[repr(C)]
 struct WndClassW {
@@ -116,6 +145,9 @@ struct MpvInner {
     ended: bool,
     error: String,
     loaded: bool,
+    last_rect: (i32, i32, i32, i32, bool),
+    last_rect_at: Option<std::time::Instant>,
+    watchdog_on: bool,
 }
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
@@ -217,17 +249,21 @@ fn ensure_ctx(app: &AppHandle, inner: &mut MpvInner, child: Hwnd) -> Result<(), 
     opt("wid", &(child as usize).to_string());
     opt("vo", "gpu");
     opt("gpu-api", "d3d11");
-    opt("hwdec", "auto-safe");
+    opt("hwdec", "no"); // 保守：RTX3050 wid+硬解曾拖满系统中断，软解1080p足够
     opt("cache", "yes");
-    opt("cache-secs", "120");
-    opt("demuxer-max-bytes", "268435456"); // 256MiB，开足缓存抗抖动
-    opt("demuxer-max-back-bytes", "67108864");
+    opt("cache-secs", "45");
+    opt("demuxer-max-bytes", "67108864"); // 64MiB 硬封顶
+    opt("demuxer-max-back-bytes", "16777216");
     opt("network-timeout", "30");
     opt("ytdl", "no");
     opt("osc", "no");
     opt("input-default-bindings", "no");
     opt("input-vo-keyboard", "no");
     opt("keep-open", "yes");
+    opt("d3d11-flip", "no");
+    opt("video-sync", "audio");
+    opt("interpolation", "no");
+    opt("vd-lavc-threads", "4");
     let r = unsafe { (lib.initialize)(ctx) };
     if r < 0 { unsafe { (lib.destroy)(ctx) }; return Err(format!("mpv_initialize 失败 {r}")); }
     inner.ctx = ctx as usize;
@@ -307,6 +343,39 @@ pub fn mpv_load(
     inner.error.clear();
     inner.loaded = true;
     unsafe { ShowWindow(child, SW_SHOW); }
+    if !inner.watchdog_on {
+        inner.watchdog_on = true;
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            let mut prev_cpu = process_cpu_mem().0;
+            let mut over = 0;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let state = app2.state::<MpvState>();
+                let loaded = { state.inner.lock().unwrap().loaded };
+                if !loaded { over = 0; prev_cpu = process_cpu_mem().0; continue; }
+                let (cpu, mem, cores) = process_cpu_mem();
+                // cpu 时间单位 100ns；2 秒窗口内占总 CPU 比例
+                let ratio = (cpu.saturating_sub(prev_cpu)) as f64
+                    / (2.0e7 * cores as f64);
+                prev_cpu = cpu;
+                if ratio > 0.85 || mem > 1_200_000_000 { over += 1; } else { over = 0; }
+                if over >= 3 {
+                    let mut inner = state.inner.lock().unwrap();
+                    if inner.ctx != 0 {
+                        let lib = inner.lib.as_ref().unwrap();
+                        command(lib, inner.ctx as *mut c_void, &["stop"]);
+                    }
+                    inner.loaded = false;
+                    inner.error = "资源占用过高，已自动停播保护电脑".into();
+                    if inner.child != 0 {
+                        unsafe { ShowWindow(inner.child as Hwnd, SW_HIDE); }
+                    }
+                    over = 0;
+                }
+            }
+        });
+    }
     Ok(true)
 }
 
@@ -324,16 +393,24 @@ pub fn mpv_set_rect(
     }
     let child = inner.child as Hwnd;
     if !visible || w < 10.0 || h < 10.0 {
-        unsafe { ShowWindow(child, SW_HIDE); }
+        if inner.last_rect.4 { unsafe { ShowWindow(child, SW_HIDE); } }
+        inner.last_rect.4 = false;
         return Ok(true);
     }
     let scale = window.scale_factor().unwrap_or(1.0);
+    let rect = ((x * scale).round() as i32, (y * scale).round() as i32,
+        (w * scale).round() as i32, (h * scale).round() as i32, true);
+    let (lx, ly, lw, lh, lv) = inner.last_rect;
+    if lv && (rect.0-lx).abs() < 2 && (rect.1-ly).abs() < 2
+        && (rect.2-lw).abs() < 2 && (rect.3-lh).abs() < 2 { return Ok(true); }
+    if inner.last_rect_at.map(|t| t.elapsed().as_millis() < 50).unwrap_or(false) {
+        return Ok(true); // 矩形同步节流，防 SetWindowPos 高频触发 swapchain 重建
+    }
+    inner.last_rect = rect;
+    inner.last_rect_at = Some(std::time::Instant::now());
     unsafe {
-        ShowWindow(child, SW_SHOW);
-        // HWND_TOP：压在 WebView 之上（画面带内无 HTML 控件，控制条在上下黑条）
-        SetWindowPos(child, std::ptr::null_mut(),
-            (x * scale).round() as i32, (y * scale).round() as i32,
-            (w * scale).round() as i32, (h * scale).round() as i32,
+        if !lv { ShowWindow(child, SW_SHOW); }
+        SetWindowPos(child, std::ptr::null_mut(), rect.0, rect.1, rect.2, rect.3,
             SWP_NOACTIVATE);
     }
     Ok(true)
