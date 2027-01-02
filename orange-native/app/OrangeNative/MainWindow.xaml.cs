@@ -17,7 +17,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.7";
+    private const string AppVersion = "0.7.9";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -125,9 +125,10 @@ public sealed partial class MainWindow : Window
         DetailLayer.SizeChanged += (_, _) => SyncDetailHeights();
         DetailIntroCard.SizeChanged += (_, _) => SyncDetailHeights();
         // 右侧等分网格随面板宽度自适应，不需按宽重建（重建会重置滚动）
-        ContentScroll.SizeChanged += (_, _) => SyncBannerWidth();
+        ContentScroll.SizeChanged += (_, _) => { SyncPosterGridSize(); SyncBannerWidth(); };
+        ContentStack.SizeChanged += (_, _) => SyncPosterGridSize();
         // 横幅对齐靠实测海报排：网格每次布局完成（缩放/滚动条/列数变化）后重测
-        PosterGrid.LayoutUpdated += (_, _) => SyncBannerWidth();
+        PosterGrid.LayoutUpdated += (_, _) => { SyncPosterGridSize(); SyncBannerWidth(); };
         // 列表下滑接近底部自动加载下一页，不用点「加载更多」
         ContentScroll.ViewChanged += (_, _) =>
         {
@@ -343,6 +344,27 @@ public sealed partial class MainWindow : Window
     }
 
 
+    // 海报网格随窗口自适应（Gong 真机：未最大化时右边整片空）。
+    // 根源：卡片固定 178 宽 + 内容栈在可横滚 ScrollViewer 里按内容期望
+    // 宽度定宽，窗口变宽列数不增、右边留大空白。改法：内容栈铺满视口
+    // （XAML 禁横滚+去 MaxWidth），这里按可用宽度算列数（目标卡宽约
+    // 182），列宽等分可用宽度、卡高按原 178:312 比例，整排拉伸填满；
+    // 分类/搜索/收藏/历史共用同一网格，一并生效。
+    private void SyncPosterGridSize()
+    {
+        double avail = ContentStack.ActualWidth;
+        if (avail < 200) return;
+        if (PosterGrid.ItemsPanelRoot is not ItemsWrapGrid wrap) return;
+        int cols = Math.Clamp((int)Math.Round(avail / 190.0), 2, 10);
+        double itemW = avail / cols;
+        double cardH = (itemW - 8) * 312.0 / 178.0;
+        double itemH = cardH + 14;
+        if (Math.Abs(wrap.ItemWidth - itemW) <= 0.5
+            && Math.Abs(wrap.ItemHeight - itemH) <= 0.5) return;
+        wrap.ItemWidth = itemW;
+        wrap.ItemHeight = itemH;
+    }
+
     // 横幅左右边缘与下方小海报排严格对齐（Gong 定版）：不再按卡宽+间距估算
     // （GridView 容器自带内边距，估算与实际排布差一截，v0.7.6 真机右边缘短一截）。
     // 布局完成后实测第一排海报卡的左右边缘，横幅左距与宽度直接对齐实测值；
@@ -426,6 +448,7 @@ public sealed partial class MainWindow : Window
                 }, TaskScheduler.FromCurrentSynchronizationContext());
         }
         else Banner.Visibility = Visibility.Collapsed;
+        SyncPosterGridSize();
         SyncBannerWidth();
         if (!keepScroll) ContentScroll.ChangeView(null, 0, null);
     }
