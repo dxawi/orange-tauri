@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.5.8";
+    private const string AppVersion = "0.5.9";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -578,10 +578,11 @@ public sealed partial class MainWindow : Window
 
     private async Task OpenDetailAsync(Vod v)
     {
-        string siteKey = v.SiteKey.Length > 0 ? v.SiteKey : (_site?.Key ?? "");
+        string siteKey = v.SiteKey ?? "";
         if (siteKey.Length == 0)
         {
-            // TMDB 推荐无站：多站搜索片名
+            // TMDB 推荐无站：自动多站搜索片名（不能拿当前站的 id 硬加载详情）
+            DetailLayer.Visibility = Visibility.Collapsed;
             SearchBox.Text = v.Name;
             OnSearch(this, new RoutedEventArgs());
             return;
