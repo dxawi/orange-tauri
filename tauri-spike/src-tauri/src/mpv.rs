@@ -409,11 +409,11 @@ pub fn mpv_status(state: tauri::State<MpvState>) -> Result<serde_json::Value, St
     if inner.ctx == 0 {
         return Ok(serde_json::json!({"loaded": false}));
     }
-    let lib = inner.lib.as_ref().unwrap();
     let ctx = inner.ctx as *mut c_void;
+    let wait_event = inner.lib.as_ref().unwrap().wait_event;
     // 排空事件：END_FILE(7) reason 0=EOF 4=error
     loop {
-        let ev = unsafe { (lib.wait_event)(ctx, 0.0) };
+        let ev = unsafe { wait_event(ctx, 0.0) };
         if ev.is_null() { break; }
         let (id, err, data) = unsafe { ((*ev).event_id, (*ev).error, (*ev).data) };
         if id == 0 { break; } // NONE
@@ -425,6 +425,7 @@ pub fn mpv_status(state: tauri::State<MpvState>) -> Result<serde_json::Value, St
             }
         }
     }
+    let lib = inner.lib.as_ref().unwrap();
     Ok(serde_json::json!({
         "loaded": inner.loaded,
         "position": get_double(lib, ctx, "time-pos"),
