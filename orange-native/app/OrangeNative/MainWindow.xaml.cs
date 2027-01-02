@@ -1600,7 +1600,7 @@ public sealed partial class MainWindow : Window
         {
             // 长按重复/重复事件不连锁：刚处理过一次 Esc，700ms 内的
             // 再来一遍直接吞掉，绝不从「退全屏」连锁到下一层动作。
-            if (e.KeyStatus.IsRepeat || DateTime.UtcNow < _escGuardUntil)
+            if (e.KeyStatus.WasKeyDown || DateTime.UtcNow < _escGuardUntil)
             { e.Handled = true; return; }
             if (EpisodePanel.Visibility == Visibility.Visible)
                 EpisodePanel.Visibility = Visibility.Collapsed;
@@ -1620,7 +1620,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         // 空格/F/M 长按重复会连环切换暂停/全屏/静音，只认第一次按下
-        if (e.KeyStatus.IsRepeat &&
+        if (e.KeyStatus.WasKeyDown &&
             e.Key is VirtualKey.Space or VirtualKey.F or VirtualKey.M)
         { e.Handled = true; return; }
         if (!_playing || _player == null) return;
