@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.5.5";
+    private const string AppVersion = "0.5.6";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -846,6 +846,8 @@ public sealed partial class MainWindow : Window
             (DateTime.UtcNow - _lastPointerMove).TotalSeconds < 3;
         PlayerTopBar.Visibility = showBars ? Visibility.Visible : Visibility.Collapsed;
         PlayerBottomBar.Visibility = showBars ? Visibility.Visible : Visibility.Collapsed;
+        ResolutionText.Text = _player.Width > 0 && _player.Height > 0
+            ? $"{_player.Width}×{_player.Height}" : "";
         PlayerStats.Text =
             $"{_player.Fps:F0}fps · {_player.MemoryMb}MB · " +
             $"{(string.IsNullOrEmpty(_player.Hwdec) ? "软解" : _player.Hwdec)} · " +
@@ -915,6 +917,45 @@ public sealed partial class MainWindow : Window
     private void OnNextEpisode(object sender, RoutedEventArgs e)
     { _autoRetry = 0; _ = PlayEpisodeAsync(_epIndex + 1); }
 
+    private void OnToggleEpisodePanel(object sender, RoutedEventArgs e)
+    {
+        if (EpisodePanel.Visibility == Visibility.Visible)
+        { EpisodePanel.Visibility = Visibility.Collapsed; return; }
+        var eps = _detailVod?.PlaySources.ElementAtOrDefault(_flagIndex)?.Episodes;
+        EpisodePanelList.Children.Clear();
+        if (eps != null)
+            for (int i = 0; i < eps.Count; i++)
+            {
+                int idx = i;
+                var b = new Button
+                {
+                    Content = eps[i].Name,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    Padding = new Thickness(14, 9, 14, 9),
+                    CornerRadius = new CornerRadius(8),
+                };
+                if (i == _epIndex)
+                {
+                    b.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                        Windows.UI.Color.FromArgb(255, 249, 115, 22));
+                    b.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+                        Windows.UI.Color.FromArgb(255, 255, 255, 255));
+                }
+                b.Click += (_, _) =>
+                {
+                    EpisodePanel.Visibility = Visibility.Collapsed;
+                    _autoRetry = 0;
+                    _ = PlayEpisodeAsync(idx);
+                };
+                EpisodePanelList.Children.Add(b);
+            }
+        EpisodePanel.Visibility = Visibility.Visible;
+        // 滚到当前集附近
+        if (_epIndex > 3)
+            EpisodePanelScroll.ChangeView(null, (_epIndex - 3) * 44, null, true);
+    }
+
     private void OnClosePlayer(object sender, RoutedEventArgs e)
     {
         ++_playToken;
@@ -922,6 +963,7 @@ public sealed partial class MainWindow : Window
         SaveProgressNow();
         _player?.Stop();
         if (_fullscreen) ToggleFullscreen();
+        EpisodePanel.Visibility = Visibility.Collapsed;
         PlayerLayer.Visibility = Visibility.Collapsed;
         if (_mini) OnMini(sender, e);
     }
@@ -958,6 +1000,8 @@ public sealed partial class MainWindow : Window
         SkipIntroBtn.Visibility = miniVis;
         SkipOutroBtn.Visibility = miniVis;
         SpeedBox.Visibility = miniVis;
+        EpisodeBtn.Visibility = miniVis;
+        if (_mini) EpisodePanel.Visibility = Visibility.Collapsed;
         VolumeSlider.Visibility = miniVis;
         AppWindow.Resize(_mini
             ? new Windows.Graphics.SizeInt32(520, 340)
