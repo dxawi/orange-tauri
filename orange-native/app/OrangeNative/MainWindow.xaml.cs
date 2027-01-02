@@ -1002,7 +1002,7 @@ public sealed partial class MainWindow : Window
         if (dur > 0) SeekSlider.Value = pos / dur * 1000;
         _seeking = false;
         TimeText.Text = $"{Fmt(pos)} / {Fmt(dur)}";
-        PlayPauseBtn.Content = _player.Paused ? "播放" : "暂停";
+        PlayPauseBtn.Content = _player.Paused ? "▶" : "⏸";
         if (_player.PausedForCache)
         {
             PlayerHint.Visibility = Visibility.Visible;

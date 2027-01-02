@@ -472,7 +472,11 @@
         <Button Grid.Column="0" Content="← 返回" Click="OnClosePlayer"/>
         <TextBlock Grid.Column="1" x:Name="PlayerTitle" Foreground="White" FontSize="16"
                    VerticalAlignment="Center" Margin="16,0" TextTrimming="CharacterEllipsis"/>
-        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+          <Button x:Name="SkipIntroBtn" Content="片头·0:00" Click="OnSetSkipIntro"
+                  RightTapped="OnClearSkipIntro" ToolTipService.ToolTip="点一下按当前进度设片头（本剧），右键取消"/>
+          <Button x:Name="SkipOutroBtn" Content="片尾·0:00" Click="OnSetSkipOutro"
+                  RightTapped="OnClearSkipOutro" ToolTipService.ToolTip="点一下按距结尾剩余设片尾（本剧），右键取消"/>
           <TextBlock x:Name="ResolutionText" Foreground="#FFB26B" FontSize="13" FontWeight="SemiBold"
                      VerticalAlignment="Center"/>
           <TextBlock x:Name="PlayerStats" Foreground="#FFB26B" FontFamily="Consolas"
@@ -496,15 +500,11 @@
             <ColumnDefinition Width="Auto"/>
             <ColumnDefinition Width="Auto"/>
           </Grid.ColumnDefinitions>
-          <Button Grid.Column="0" Content="上一集" Click="OnPrevEpisode"/>
-          <Button Grid.Column="1" x:Name="PlayPauseBtn" Content="暂停" Margin="8,0" Click="OnPlayPause"/>
-          <Button Grid.Column="2" Content="下一集" Click="OnNextEpisode"/>
+          <Button Grid.Column="0" Content="⏮" FontSize="15" Padding="10,4" Click="OnPrevEpisode" ToolTipService.ToolTip="上一集"/>
+          <Button Grid.Column="1" x:Name="PlayPauseBtn" Content="⏸" FontSize="15" Padding="10,4" Margin="6,0" Click="OnPlayPause" ToolTipService.ToolTip="暂停/播放（空格）"/>
+          <Button Grid.Column="2" Content="⏭" FontSize="15" Padding="10,4" Click="OnNextEpisode" ToolTipService.ToolTip="下一集"/>
           <TextBlock Grid.Column="3" x:Name="TimeText" Text="00:00 / 00:00" Foreground="White"
                      VerticalAlignment="Center" Margin="14,0"/>
-          <Button Grid.Column="4" x:Name="SkipIntroBtn" Content="片头·0:00" Click="OnSetSkipIntro"
-                  RightTapped="OnClearSkipIntro" ToolTipService.ToolTip="点一下按当前进度设片头（本剧），右键取消"/>
-          <Button Grid.Column="5" x:Name="SkipOutroBtn" Content="片尾·0:00" Margin="8,0,0,0" Click="OnSetSkipOutro"
-                  RightTapped="OnClearSkipOutro" ToolTipService.ToolTip="点一下按距结尾剩余设片尾（本剧），右键取消"/>
           <Button Grid.Column="7" x:Name="SpeedBtn" Content="1x" Click="OnSpeedBtnClick"
                   ToolTipService.ToolTip="倍速"/>
           <Slider Grid.Column="8" x:Name="VolumeSlider" Width="90" Minimum="0" Maximum="100" Value="100"
