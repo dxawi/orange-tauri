@@ -17,7 +17,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.9";
+    private const string AppVersion = "0.7.10";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -130,10 +130,17 @@ public sealed partial class MainWindow : Window
         // 顶栏窄窗口：站点/搜索胶囊弹性收缩（XAML 星列），再窄先收品牌字，
         // 搜索按钮永远完整可见、不被右上角窗口按钮盖住
         TopBar.SizeChanged += (_, _) =>
-            BrandText.Visibility = TopBar.ActualWidth < 1020
+        {
+            var vis = TopBar.ActualWidth < 1020
                 ? Visibility.Collapsed : Visibility.Visible;
-        // 横幅对齐靠实测海报排：网格每次布局完成（缩放/滚动条/列数变化）后重测
-        PosterGrid.LayoutUpdated += (_, _) => { SyncPosterGridSize(); SyncBannerWidth(); };
+            if (BrandText.Visibility != vis) BrandText.Visibility = vis;
+        };
+        // 横幅对齐靠实测海报排：网格每次布局完成（缩放/滚动条/列数变化）后重测。
+        // 注意：LayoutUpdated 里绝不能改网格尺寸（SyncPosterGridSize 改
+        // ItemWidth/ItemHeight 会再次触发布局，滚动条出现/消失时可用宽度
+        // 来回跳，布局循环异常直接闪退，v0.7.9 真机打开就退）。网格尺寸
+        // 只由 SizeChanged 驱动，LayoutUpdated 只做只读测量+横幅对齐。
+        PosterGrid.LayoutUpdated += (_, _) => SyncBannerWidth();
         // 列表下滑接近底部自动加载下一页，不用点「加载更多」
         ContentScroll.ViewChanged += (_, _) =>
         {
@@ -355,19 +362,40 @@ public sealed partial class MainWindow : Window
     // （XAML 禁横滚+去 MaxWidth），这里按可用宽度算列数（目标卡宽约
     // 182），列宽等分可用宽度、卡高按原 178:312 比例，整排拉伸填满；
     // 分类/搜索/收藏/历史共用同一网格，一并生效。
+    private bool _syncingPosterGrid;
+    private double _posterGridBasis;
     private void SyncPosterGridSize()
     {
-        double avail = ContentStack.ActualWidth;
-        if (avail < 200) return;
-        if (PosterGrid.ItemsPanelRoot is not ItemsWrapGrid wrap) return;
-        int cols = Math.Clamp((int)Math.Round(avail / 190.0), 2, 10);
-        double itemW = avail / cols;
-        double cardH = (itemW - 8) * 312.0 / 178.0;
-        double itemH = cardH + 14;
-        if (Math.Abs(wrap.ItemWidth - itemW) <= 0.5
-            && Math.Abs(wrap.ItemHeight - itemH) <= 0.5) return;
-        wrap.ItemWidth = itemW;
-        wrap.ItemHeight = itemH;
+        // 防重入+防布局循环（v0.7.9 打开闪退）：改 ItemWidth/ItemHeight
+        // 会触发布局与 SizeChanged，处理中再进来直接返回；可用宽度以
+        // ContentScroll 外宽为基准（不随竖滚动条出现/消失跳动），并预留
+        // 滚动条宽，断开「改尺寸→滚动条 toggling→宽度变→再改尺寸」回路。
+        if (_syncingPosterGrid) return;
+        try
+        {
+            double basis = ContentScroll.ActualWidth;
+            if (basis < 300) return;
+            // 迟滞：窗口宽度变化不足 24px 不重排，避免临界宽度反复横跳
+            if (Math.Abs(basis - _posterGridBasis) < 24
+                && _posterGridBasis > 0) return;
+            if (PosterGrid.ItemsPanelRoot is not ItemsWrapGrid wrap) return;
+            double avail = basis - 64 - 16; // ContentScroll 左右 Padding + 滚动条预留
+            int cols = Math.Clamp((int)Math.Round(avail / 190.0), 2, 10);
+            double itemW = Math.Floor(avail / cols);
+            double cardH = (itemW - 8) * 312.0 / 178.0;
+            double itemH = Math.Ceiling(cardH) + 14;
+            _posterGridBasis = basis;
+            if (Math.Abs(wrap.ItemWidth - itemW) <= 0.5
+                && Math.Abs(wrap.ItemHeight - itemH) <= 0.5) return;
+            _syncingPosterGrid = true;
+            try
+            {
+                wrap.ItemWidth = itemW;
+                wrap.ItemHeight = itemH;
+            }
+            finally { _syncingPosterGrid = false; }
+        }
+        catch { /* 布局同步失败绝不能带崩启动，下次 SizeChanged 再试 */ }
     }
 
     // 横幅左右边缘与下方小海报排严格对齐（Gong 定版）：不再按卡宽+间距估算
@@ -376,6 +404,11 @@ public sealed partial class MainWindow : Window
     // 窗口缩放、滚动条出现、列数变化都会触发 LayoutUpdated 重测。
     private bool _syncingBanner;
     private void SyncBannerWidth()
+    {
+        try { SyncBannerWidthCore(); }
+        catch { /* 测量失败不带崩界面，下次布局再测 */ }
+    }
+    private void SyncBannerWidthCore()
     {
         if (_syncingBanner || Banner.Visibility != Visibility.Visible) return;
         int n = PosterGrid.Items.Count;
