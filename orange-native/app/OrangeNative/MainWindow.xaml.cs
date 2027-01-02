@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.9";
+    private const string AppVersion = "0.7.0";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -98,6 +98,9 @@ public sealed partial class MainWindow : Window
         SetNavSelected(NavHome); // 首页初始橙底白字
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 860));
         Closed += OnClosed;
+        // 全屏顶部白线：切 presenter 后系统会把标题栏高度重置回来，
+        // 窗口一变就重申收起+纯黑（Gong 反复反馈白线还在）
+        AppWindow.Changed += (_, _) => { if (_fullscreen) ApplyFullscreenChrome(); };
         if (Content is FrameworkElement root)
         {
             // handledEventsToo：焦点在按钮/滑杆/播放面板时按键被控件吃掉，
@@ -176,6 +179,7 @@ public sealed partial class MainWindow : Window
             }
         }
         catch { /* 搬不动就留在原地，详情照常加载 */ }
+        PlayerRoot.CornerRadius = new CornerRadius(overlay ? 0 : 12);
         OverlayHost.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         InlinePlayerHost.Visibility = overlay ? Visibility.Collapsed : Visibility.Visible;
         DetailPosterHost.Visibility = Visibility.Collapsed;
@@ -1282,22 +1286,36 @@ public sealed partial class MainWindow : Window
         // 3 秒无鼠标移动自动藏（OnTick），动一下回来。退出恢复顶栏。
         TopBar.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
         MainArea.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
-        // 顶部白线：顶栏行高 64 还在 + 标题栏区域残留，全屏时一并收掉
         TopRow.Height = new GridLength(_fullscreen ? 0 : 64);
+        MovePlayer(_fullscreen);
+        PlayerTopBar.Visibility = Visibility.Visible;
+        PlayerBottomBar.Visibility = Visibility.Visible;
+        // 先切 presenter 再收标题栏：顺序反了系统会把标题栏高度重置，
+        // 顶部留一条白线（v0.6.x 真机反复出现）
+        AppWindow.SetPresenter(_fullscreen
+            ? AppWindowPresenterKind.FullScreen
+            : AppWindowPresenterKind.Overlapped);
+        ApplyFullscreenChrome();
+        // presenter 切换是异步的，下一帧再重申一次
+        DispatcherQueue.TryEnqueue(ApplyFullscreenChrome);
+    }
+
+    // 全屏顶部白线根治：标题栏高度收起 + 标题栏/按钮纯黑 +
+    // 根布局上移 2px 盖住系统残留的 1px 非客户区条；退出全屏恢复
+    private void ApplyFullscreenChrome()
+    {
         try
         {
+            ExtendsContentIntoTitleBar = true;
             AppWindow.TitleBar.PreferredHeightOption = _fullscreen
                 ? Microsoft.UI.Windowing.TitleBarHeightOption.Collapsed
                 : Microsoft.UI.Windowing.TitleBarHeightOption.Standard;
         }
         catch { }
-        MovePlayer(_fullscreen);
-        SetCaptionDark(_fullscreen);
-        PlayerTopBar.Visibility = Visibility.Visible;
-        PlayerBottomBar.Visibility = Visibility.Visible;
-        AppWindow.SetPresenter(_fullscreen
-            ? AppWindowPresenterKind.FullScreen
-            : AppWindowPresenterKind.Overlapped);
+        SetCaptionDark(_fullscreen || _mini);
+        RootGrid.Margin = _fullscreen
+            ? new Thickness(0, -2, 0, -2) : new Thickness(0);
+        if (!_fullscreen) TopRow.Height = new GridLength(_mini ? 0 : 64);
     }
 
     private void OnMini(object sender, RoutedEventArgs e)
