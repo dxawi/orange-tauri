@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.0";
+    private const string AppVersion = "0.7.1";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -40,6 +40,11 @@ public sealed partial class MainWindow : Window
     private readonly List<Button> _flagButtons = new();
     private bool _epReverse; private int _epGroup;
     private bool _mini, _fullscreen, _seeking, _ready, _playing;
+    // 小窗状态保持：进小窗前记下窗口位置/大小/是否最大化，返回时原样恢复；
+    // 小窗里进全屏，Esc 退出全屏回到小窗（不是大窗），播放状态全程不动
+    private Windows.Graphics.PointInt32 _preMiniPos;
+    private Windows.Graphics.SizeInt32 _preMiniSize;
+    private bool _preMiniMaximized, _hasPreMini, _returnToMini;
     private string _savedMode = "";
     private bool _selectMode;
     private long _searchToken;
@@ -536,6 +541,7 @@ public sealed partial class MainWindow : Window
     // 会让设置页缩成一小块（Gong 真机截图图二）
     private void EnsureNormalWindow()
     {
+        _returnToMini = false;
         if (_fullscreen) ToggleFullscreen();
         if (_mini) OnMini(this, new RoutedEventArgs());
         TopBar.Visibility = Visibility.Visible;
@@ -1260,6 +1266,7 @@ public sealed partial class MainWindow : Window
         _loadingEpisode = false;
         SaveProgressNow();
         _player?.Stop();
+        _returnToMini = false;
         if (_fullscreen) ToggleFullscreen();
         EpisodePanel.Visibility = Visibility.Collapsed;
         _playing = false;
@@ -1280,7 +1287,20 @@ public sealed partial class MainWindow : Window
     private void ToggleFullscreen()
     {
         _lastPointerMove = DateTime.UtcNow;
-        if (!_fullscreen && _mini) OnMini(this, new RoutedEventArgs());
+        if (!_fullscreen && _mini)
+        {
+            // 小窗进全屏：记住要回小窗，退出全屏时恢复小窗状态
+            _returnToMini = true;
+            _mini = false;
+            if (AppWindow.Presenter is OverlappedPresenter mp)
+                mp.IsAlwaysOnTop = false;
+            SkipIntroBtn.Visibility = Visibility.Visible;
+            SkipOutroBtn.Visibility = Visibility.Visible;
+            SpeedBtn.Visibility = Visibility.Visible;
+            EpisodeBtn.Visibility = Visibility.Visible;
+            VolumeSlider.Visibility = Visibility.Visible;
+            PlayerStats.Visibility = Visibility.Visible;
+        }
         _fullscreen = !_fullscreen;
         // 真全屏：藏顶栏与主区，播放层铺满整窗；顶/底控制条悬浮，
         // 3 秒无鼠标移动自动藏（OnTick），动一下回来。退出恢复顶栏。
@@ -1298,6 +1318,13 @@ public sealed partial class MainWindow : Window
         ApplyFullscreenChrome();
         // presenter 切换是异步的，下一帧再重申一次
         DispatcherQueue.TryEnqueue(ApplyFullscreenChrome);
+        if (!_fullscreen && _returnToMini)
+        {
+            // 从小窗进的全屏：退出后回到小窗，位置大小与进全屏前一致，
+            // 播放进度/集数/暂停状态全程不重置
+            _returnToMini = false;
+            DispatcherQueue.TryEnqueue(() => SetMini(true, keepSaved: true));
+        }
     }
 
     // 全屏顶部白线根治：标题栏高度收起 + 标题栏/按钮纯黑 +
@@ -1320,8 +1347,29 @@ public sealed partial class MainWindow : Window
 
     private void OnMini(object sender, RoutedEventArgs e)
     {
-        if (_fullscreen) ToggleFullscreen();
-        _mini = !_mini;
+        if (_fullscreen)
+        {
+            bool keep = _returnToMini;
+            _returnToMini = false;
+            ToggleFullscreen();
+            if (!_mini) SetMini(true, keepSaved: keep);
+            return;
+        }
+        SetMini(!_mini);
+    }
+
+    private void SetMini(bool on, bool keepSaved = false)
+    {
+        if (on == _mini) return;
+        if (on && !keepSaved)
+        {
+            _preMiniPos = AppWindow.Position;
+            _preMiniSize = AppWindow.Size;
+            _preMiniMaximized = AppWindow.Presenter is OverlappedPresenter op &&
+                op.State == OverlappedPresenterState.Maximized;
+            _hasPreMini = true;
+        }
+        _mini = on;
         if (AppWindow.Presenter is OverlappedPresenter p) p.IsAlwaysOnTop = _mini;
         // 小窗紧凑版：无顶栏，只画面+底部控制
         PlayerTopBar.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
@@ -1338,10 +1386,31 @@ public sealed partial class MainWindow : Window
         MovePlayer(_mini);
         SetCaptionDark(_mini);
         VolumeSlider.Visibility = miniVis;
-        AppWindow.Resize(_mini
-            ? new Windows.Graphics.SizeInt32(520, 340)
-            : new Windows.Graphics.SizeInt32(
-                Math.Max(900, _settings.WinW), Math.Max(560, _settings.WinH)));
+        try
+        {
+            if (_mini)
+            {
+                if (AppWindow.Presenter is OverlappedPresenter rp &&
+                    rp.State == OverlappedPresenterState.Maximized)
+                    rp.Restore();
+                AppWindow.Resize(new Windows.Graphics.SizeInt32(520, 340));
+            }
+            else if (_hasPreMini)
+            {
+                // 返回大窗：恢复进小窗前的位置/大小/最大化，原样保持
+                AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
+                    _preMiniPos.X, _preMiniPos.Y,
+                    Math.Max(900, _preMiniSize.Width),
+                    Math.Max(560, _preMiniSize.Height)));
+                if (_preMiniMaximized &&
+                    AppWindow.Presenter is OverlappedPresenter mp2)
+                    mp2.Maximize();
+            }
+            else
+                AppWindow.Resize(new Windows.Graphics.SizeInt32(
+                    Math.Max(900, _settings.WinW), Math.Max(560, _settings.WinH)));
+        }
+        catch { }
     }
 
 
