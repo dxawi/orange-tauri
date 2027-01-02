@@ -1182,3 +1182,53 @@ body {
 .bb-seek:active::-webkit-slider-thumb, .bb-volume:active::-webkit-slider-thumb { opacity: 1; }
 .bb-seek:focus-visible, .bb-volume:focus-visible { outline: 1px solid rgba(255, 255, 255, .7); outline-offset: 2px; }
 .mini-player .bottom-bar { display: none !important; }
+
+/* ===== 详情右侧面板与原生版统一（2027-01-02 Gong）=====
+   线路固定两行、选集分组固定两行，超出都在各自框内上下滚动；
+   具体集数一行四集、固定五行正好 20 集。右侧面板由同一网格行
+   拉伸到播放器高度，顶部和底部与播放器对齐；五行均分剩余高度，
+   不露出第六行半截按钮。只作用详情右侧面板，不改全屏选集面板。 */
+.detail-side { align-self: stretch; }
+.detail-side .detail-lower { min-height: 0; }
+.detail-side .sources-row { align-items: flex-start; margin-bottom: 12px; }
+.detail-side #sources {
+  height: 72px; max-height: 72px; overflow-y: auto; overflow-x: hidden;
+  align-content: flex-start; gap: 8px; padding: 0 4px 0 0;
+  scrollbar-width: thin; scroll-snap-type: y proximity;
+}
+.detail-side #sources .chip {
+  flex: none; max-width: 100%; height: 32px; padding: 0 11px;
+  font-size: 12px; line-height: 30px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; scroll-snap-align: start;
+}
+.detail-side .episodes-head { align-items: flex-start; margin-bottom: 10px; }
+.detail-side #epRanges {
+  flex: 1; min-width: 0; height: 62px; max-height: 62px;
+  flex-wrap: wrap; align-content: flex-start; gap: 6px;
+  overflow-y: auto; overflow-x: hidden; padding: 0 4px 0 0;
+  scrollbar-width: thin; scroll-snap-type: y proximity;
+}
+.detail-side #epRanges:empty { height: 0; max-height: 0; padding: 0; }
+.detail-side .ep-range {
+  height: 28px; padding: 0 11px; font-size: 12px; line-height: 26px;
+  white-space: nowrap; scroll-snap-align: start;
+}
+.detail-side .episodes {
+  flex: 1; min-height: 0; overflow: hidden; align-content: stretch;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(5, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr); gap: 8px; padding: 0;
+}
+.detail-side .ep {
+  width: 100%; height: 100%; max-height: 52px; min-height: 0;
+  align-self: center; padding: 0 3px;
+  font-size: 12.5px; line-height: 1.25;
+}
+@media (max-width: 1180px) {
+  /* 窄窗口上下排时面板不再与播放器同高，选集仍固定四列五行。 */
+  .detail-side .episodes {
+    flex: none; height: 232px; max-height: 232px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-rows: repeat(5, minmax(0, 1fr));
+  }
+}
