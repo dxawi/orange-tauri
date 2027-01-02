@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.2";
+    private const string AppVersion = "0.7.3";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -45,6 +45,7 @@ public sealed partial class MainWindow : Window
     private Windows.Graphics.PointInt32 _preMiniPos;
     private Windows.Graphics.SizeInt32 _preMiniSize;
     private bool _preMiniMaximized, _hasPreMini, _returnToMini;
+    private double _sidePanelW;
     private string _savedMode = "";
     private bool _selectMode;
     private long _searchToken;
@@ -105,7 +106,7 @@ public sealed partial class MainWindow : Window
         Closed += OnClosed;
         // 全屏顶部白线：切 presenter 后系统会把标题栏高度重置回来，
         // 窗口一变就重申收起+纯黑（Gong 反复反馈白线还在）
-        AppWindow.Changed += (_, _) => { if (_fullscreen) ApplyFullscreenChrome(); };
+        AppWindow.Changed += (_, _) => { if (_fullscreen || _mini) ApplyFullscreenChrome(); };
         if (Content is FrameworkElement root)
         {
             // handledEventsToo：焦点在按钮/滑杆/播放面板时按键被控件吃掉，
@@ -122,6 +123,13 @@ public sealed partial class MainWindow : Window
         DetailMainGrid.SizeChanged += (_, _) => SyncDetailHeights();
         DetailLayer.SizeChanged += (_, _) => SyncDetailHeights();
         DetailIntroCard.SizeChanged += (_, _) => SyncDetailHeights();
+        DetailSidePanel.SizeChanged += (_, _) =>
+        {
+            if (_detailVod == null ||
+                Math.Abs(DetailSidePanel.ActualWidth - _sidePanelW) < 24) return;
+            _sidePanelW = DetailSidePanel.ActualWidth;
+            BuildFlagBar(); RenderEpisodes();
+        };
         // 列表下滑接近底部自动加载下一页，不用点「加载更多」
         ContentScroll.ViewChanged += (_, _) =>
         {
@@ -151,8 +159,8 @@ public sealed partial class MainWindow : Window
         try
         {
             var tb = AppWindow.TitleBar;
-            var bg = dark ? Windows.UI.Color.FromArgb(255, 0, 0, 0)
-                          : Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            // 按钮底透明：小窗/全屏顶栏背景统一透出，不再有错位的黑色矩形块
+            var bg = Windows.UI.Color.FromArgb(0, 0, 0, 0);
             var fg = dark ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
                           : Windows.UI.Color.FromArgb(255, 60, 66, 74);
             tb.BackgroundColor = bg; tb.ForegroundColor = fg;
@@ -198,7 +206,7 @@ public sealed partial class MainWindow : Window
         PlayerRoot.CornerRadius = new CornerRadius(overlay ? 0 : 12);
         // 覆盖层（全屏/小窗）顶栏右侧留出窗口按钮位，分辨率等文字不被遮
         PlayerTopBar.Padding = overlay
-            ? new Thickness(20, 12, 160, 12) : new Thickness(20, 12, 20, 12);
+            ? new Thickness(20, 0, 160, 0) : new Thickness(20, 0, 20, 0);
         OverlayHost.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         InlinePlayerHost.Visibility = overlay ? Visibility.Collapsed : Visibility.Visible;
         DetailPosterHost.Visibility = Visibility.Collapsed;
@@ -206,7 +214,7 @@ public sealed partial class MainWindow : Window
 
     private void SyncDetailHeights()
     {
-        double leftW = DetailMainGrid.ActualWidth - 360 - 16;
+        double leftW = DetailLeftCol.ActualWidth;
         if (leftW < 320) return;
         double introH = DetailIntroCard.ActualHeight;
         double h = leftW * 9.0 / 16.0;
@@ -812,28 +820,7 @@ public sealed partial class MainWindow : Window
                     CleanContent(d.Content),
                 }.Where(x => x.Length > 0));
             UpdateFavBtn();
-            FlagBar.Children.Clear();
-            _flagButtons.Clear();
-            // 线路换行排（两层起），不用一排横滚、滚动条不挡字
-            StackPanel? row = null; double rowWidth = 0;
-            for (int i = 0; i < d.PlaySources.Count; i++)
-            {
-                int idx = i;
-                string flag = d.PlaySources[i].Flag ?? "";
-                var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"],
-                    Height = 28, FontSize = 12, Padding = new Thickness(12, 0, 12, 0),
-                    CornerRadius = new CornerRadius(14) };
-                ChipHover(b, () => idx == _flagIndex);
-                b.Click += (_, _) => SelectFlag(idx);
-                double w = 28 + flag.Sum(ch => ch > 127 ? 12 : 6.5);
-                if (row == null || rowWidth + w > 314)
-                {
-                    row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                    FlagBar.Children.Add(row); rowWidth = 0;
-                }
-                row.Children.Add(b); rowWidth += w + 8;
-                _flagButtons.Add(b);
-            }
+            BuildFlagBar();
             if (d.PlaySources.Count > 0)
             {
                 // 回到上次看的线路（历史里记的 sourceName）
@@ -891,14 +878,46 @@ public sealed partial class MainWindow : Window
         return c;
     }
 
-    private void SelectFlag(int idx)
+    // 右侧框内可用宽度：扣边框内边距与滚动条预留，按钮永不被右边缘/滚动条截断
+    private double SideContentWidth() =>
+        Math.Max(280, (DetailSidePanel.ActualWidth > 0
+            ? DetailSidePanel.ActualWidth : 380) - 32 - 14);
+
+    private void BuildFlagBar()
     {
-        if (_detailVod == null || idx < 0 || idx >= _detailVod.PlaySources.Count) return;
-        _flagIndex = idx;
+        FlagBar.Children.Clear();
+        _flagButtons.Clear();
+        if (_detailVod == null) return;
+        double avail = SideContentWidth();
+        StackPanel? row = null; double rowWidth = 0;
+        for (int i = 0; i < _detailVod.PlaySources.Count; i++)
+        {
+            int idx = i;
+            string flag = _detailVod.PlaySources[i].Flag ?? "";
+            var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"],
+                Height = 28, FontSize = 12, Padding = new Thickness(12, 0, 12, 0),
+                CornerRadius = new CornerRadius(14), MaxWidth = avail };
+            ChipHover(b, () => idx == _flagIndex);
+            b.Click += (_, _) => SelectFlag(idx);
+            b.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 28));
+            double w = Math.Min(avail, b.DesiredSize.Width);
+            if (row == null || (rowWidth > 0 && rowWidth + w > avail))
+            {
+                row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                FlagBar.Children.Add(row); rowWidth = 0;
+            }
+            row.Children.Add(b); rowWidth += w + 8;
+            _flagButtons.Add(b);
+        }
+        ApplyFlagSelection();
+    }
+
+    private void ApplyFlagSelection()
+    {
         for (int i = 0; i < _flagButtons.Count; i++)
             if (_flagButtons[i] is Button b)
             {
-                bool on = i == idx;
+                bool on = i == _flagIndex;
                 b.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
                     ? Windows.UI.Color.FromArgb(255, 249, 115, 22)
                     : Windows.UI.Color.FromArgb(255, 255, 253, 249));
@@ -911,6 +930,13 @@ public sealed partial class MainWindow : Window
                 b.FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
                                   : Microsoft.UI.Text.FontWeights.Normal;
             }
+    }
+
+    private void SelectFlag(int idx)
+    {
+        if (_detailVod == null || idx < 0 || idx >= _detailVod.PlaySources.Count) return;
+        _flagIndex = idx;
+        ApplyFlagSelection();
         _epGroup = 0;
         RenderEpisodes();
     }
@@ -957,15 +983,18 @@ public sealed partial class MainWindow : Window
                 };
                 ChipHover(b, () => gg == _epGroup);
                 b.Click += (_, _) => { _epGroup = gg; RenderEpisodes(); };
-                if (rowWidth + 76 > 314)
+                b.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 28));
+                double gw = b.DesiredSize.Width;
+                if (rowWidth > 0 && rowWidth + gw > SideContentWidth())
                 {
                     row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                     EpisodeGroupBar.Children.Add(row); rowWidth = 0;
                 }
-                row.Children.Add(b); rowWidth += 76;
+                row.Children.Add(b); rowWidth += gw + 8;
             }
         }
         EpisodeList.Children.Clear();
+        double epBtnW = Math.Max(52, (SideContentWidth() - 4 * 6) / 5);
         var page = order.Skip(_epGroup * size).Take(size).ToList();
         for (int i = 0; i < page.Count; i += 5)
         {
@@ -977,7 +1006,7 @@ public sealed partial class MainWindow : Window
                 var b = new Button
                 {
                     Content = all[idx].Name,
-                    Width = 57, Height = 34, Padding = new Thickness(2, 0, 2, 0),
+                    Width = epBtnW, Height = 34, Padding = new Thickness(2, 0, 2, 0),
                     CornerRadius = new CornerRadius(8),
                     FontSize = 11.5,
                     Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
@@ -1392,6 +1421,7 @@ public sealed partial class MainWindow : Window
             ExtendsContentIntoTitleBar = true;
             AppWindow.TitleBar.PreferredHeightOption = _fullscreen
                 ? Microsoft.UI.Windowing.TitleBarHeightOption.Collapsed
+                : _mini ? Microsoft.UI.Windowing.TitleBarHeightOption.Tall
                 : Microsoft.UI.Windowing.TitleBarHeightOption.Standard;
         }
         catch { }
