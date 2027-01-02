@@ -440,9 +440,9 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
     try { picOrigin = `${new URL(targetUrl).origin}/`; } catch (_) {}
     const attempts = [];
     const seen = new Set();
-    const add = (url, headers) => {
+    const add = (url, headers, kind = 'direct') => {
       const sig = `${url}\n${JSON.stringify(headers)}`;
-      if (!seen.has(sig)) { seen.add(sig); attempts.push([url, headers]); }
+      if (!seen.has(sig)) { seen.add(sig); attempts.push([url, headers, kind]); }
     };
     // Accept 不带 webp/avif：原生版 WinUI 解不了 webp，海报全空白；
     // given 里的 Accept 也不能盖掉这一条
@@ -455,8 +455,8 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
     // 才有海报，weserv/wsrv 图片代理国内可达，排在直连兜底前面试
     if (/^https?:\/\//i.test(targetUrl) && !/weserv\.nl|wsrv\.nl/i.test(targetUrl)) {
       const encoded = encodeURIComponent(targetUrl);
-      add(`https://images.weserv.nl/?url=${encoded}&w=${width}&q=85&output=jpg`, { 'User-Agent': userAgent });
-      add(`https://wsrv.nl/?url=${encoded}&w=${width}&q=85&output=jpg`, { 'User-Agent': userAgent });
+      add(`https://images.weserv.nl/?url=${encoded}&w=${width}&q=85&output=jpg`, { 'User-Agent': userAgent }, 'weserv');
+      add(`https://wsrv.nl/?url=${encoded}&w=${width}&q=85&output=jpg`, { 'User-Agent': userAgent }, 'weserv');
     }
     if (picOrigin) add(targetUrl, { 'User-Agent': userAgent, ...noReferer, Referer: picOrigin });
     add(targetUrl, { 'User-Agent': 'okhttp/3.12.0', ...noReferer });
@@ -479,8 +479,11 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
       const entry = { buf, contentType: type || 'image/jpeg', size: buf.length };
       // 200 但不是真图（防盗链占位/错误页）：先留兜底，继续换头找真图
       if (!looksImage(buf, type)) { if (!fallback) fallback = entry; return false; }
-      // webp/avif 原生版解不了：只留兜底，继续竞速找 jpg/png（weserv 输出 jpg）
-      if (isWebpBuf(buf, type)) { if (!fallback) fallback = entry; return false; }
+      // webp/avif 原生版解不了：留兜底本地转 jpg；覆盖先到的占位/错误页兜底
+      if (isWebpBuf(buf, type)) {
+        if (!fallback || !isWebpBuf(fallback.buf, fallback.contentType)) fallback = entry;
+        return false;
+      }
       // 站方占位图标（如大大的「18」小方图）：同样只兜底不缓存，
       // 渲染层识别后会去详情/多站找真海报自愈
       if (isPlaceholderImage(buf, targetUrl)) { if (!fallback) fallback = entry; return false; }
@@ -497,14 +500,22 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
     // 间隔再短会让每张海报多打几路兜底请求，反而抢首屏其他海报带宽。
     const raceAttempts = (runOne) => new Promise((resolve) => {
       let pending = attempts.length;
+      let directPending = attempts.filter((a) => a[2] !== 'weserv').length;
       if (!pending) { resolve(); return; }
-      attempts.forEach(([url, headers], i) => {
+      let resolved = false;
+      const finish = () => { if (!resolved) { resolved = true; resolve(); } };
+      attempts.forEach(([url, headers, kind], i) => {
         setTimeout(async () => {
-          if (!done) {
+          if (!done && !resolved) {
             try { await runOne(url, headers); } catch (_) { /* 换下一组头 */ }
           }
           pending -= 1;
-          if (done || pending <= 0) resolve();
+          if (kind !== 'weserv') directPending -= 1;
+          // 已有 webp 兜底且直连都试完：本地 ffmpeg 转 jpg 即可，
+          // 不再等 weserv（国内常连不上、卡满 6 秒，海报迟迟不出）
+          if (done || pending <= 0 ||
+              (directPending <= 0 && fallback &&
+               isWebpBuf(fallback.buf, fallback.contentType))) finish();
         }, i * 120);
       });
     });
@@ -515,6 +526,16 @@ function createStreamHandler({ proxyUrlFor, userAgent, fetchImpl, posterCacheDir
       acceptEntry(buf, upstream.headers['content-type'] || '');
     });
     if (done) return result;
+    // 已拿到 webp 原图就本地转 jpg，不再多跑一轮网络兜底
+    if (fallback && isWebpBuf(fallback.buf, fallback.contentType)) {
+      const jpg = await webpToJpeg(fallback.buf);
+      if (jpg) {
+        const entry = { buf: jpg, contentType: 'image/jpeg', size: jpg.length, url: targetUrl };
+        cachePut(key, entry);
+        posterDiskPut(key, entry);
+        return { entry };
+      }
+    }
     // Node https 直连全失败时换 Chromium 网络栈（Electron net.fetch）：
     // 部分图床拦 Node 的 TLS 指纹、或用户网络要走系统代理，浏览器栈能通
     if (fetchImpl) {

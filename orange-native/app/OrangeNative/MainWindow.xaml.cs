@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.4";
+    private const string AppVersion = "0.6.5";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -487,6 +487,27 @@ public sealed partial class MainWindow : Window
     {
         if (_playing)
             OnClosePlayer(this, new RoutedEventArgs());
+        EnsureNormalWindow();
+    }
+
+    // 点导航离开播放页后窗口必须回到正常大小：全屏/小窗残留状态
+    // 会让设置页缩成一小块（Gong 真机截图图二）
+    private void EnsureNormalWindow()
+    {
+        if (_fullscreen) ToggleFullscreen();
+        if (_mini) OnMini(this, new RoutedEventArgs());
+        TopBar.Visibility = Visibility.Visible;
+        MainArea.Visibility = Visibility.Visible;
+        TopRow.Height = new GridLength(64);
+        OverlayHost.Visibility = Visibility.Collapsed;
+        SetCaptionDark(false);
+        try
+        {
+            if (AppWindow.Size.Width < 900 || AppWindow.Size.Height < 560)
+                AppWindow.Resize(new Windows.Graphics.SizeInt32(
+                    Math.Max(900, _settings.WinW), Math.Max(560, _settings.WinH)));
+        }
+        catch { }
     }
 
     private void OnNavHome(object sender, RoutedEventArgs e)
@@ -701,7 +722,7 @@ public sealed partial class MainWindow : Window
                 {
                     d.Actor.Length > 0 ? "主演：" + d.Actor : "",
                     d.Director.Length > 0 ? "导演：" + d.Director : "",
-                    d.Content,
+                    CleanContent(d.Content),
                 }.Where(x => x.Length > 0));
             UpdateFavBtn();
             FlagBar.Children.Clear();
@@ -715,8 +736,8 @@ public sealed partial class MainWindow : Window
                 var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"] };
                 ChipHover(b, () => idx == _flagIndex);
                 b.Click += (_, _) => SelectFlag(idx);
-                double w = flag.Length * 16 + 44;
-                if (row == null || rowWidth + w > 340)
+                double w = 36 + flag.Sum(ch => ch > 127 ? 13.5 : 7.5);
+                if (row == null || rowWidth + w > 336)
                 {
                     row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                     FlagBar.Children.Add(row); rowWidth = 0;
@@ -760,6 +781,20 @@ public sealed partial class MainWindow : Window
             }
         }
         catch (Exception ex) { DetailMeta.Text = "详情加载失败：" + ex.Message; }
+    }
+
+    // 站方简介常带「欢迎在线观看…分享给朋友…」套话且正文重复两遍，
+    // 有「剧情简介:」标记时只取标记后的正文
+    private static string CleanContent(string content)
+    {
+        string c = (content ?? "").Trim();
+        foreach (var marker in new[] { "剧情简介:", "剧情简介：" })
+        {
+            int i = c.LastIndexOf(marker, StringComparison.Ordinal);
+            if (i >= 0 && c.Length - i - marker.Length > 20)
+                return c[(i + marker.Length)..].Trim();
+        }
+        return c;
     }
 
     private void SelectFlag(int idx)
@@ -846,7 +881,7 @@ public sealed partial class MainWindow : Window
                 var b = new Button
                 {
                     Content = all[idx].Name,
-                    Width = 108, Height = 42,
+                    Width = 106, Height = 42,
                     CornerRadius = new CornerRadius(8),
                     FontSize = 13.5,
                     Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
@@ -1027,7 +1062,7 @@ public sealed partial class MainWindow : Window
         if (dur > 0) SeekSlider.Value = pos / dur * 1000;
         _seeking = false;
         TimeText.Text = $"{Fmt(pos)} / {Fmt(dur)}";
-        PlayPauseBtn.Content = _player.Paused ? "▶" : "⏸";
+        PlayPauseIcon.Glyph = _player.Paused ? "\uE768" : "\uE769";
         if (_player.PausedForCache)
         {
             PlayerHint.Visibility = Visibility.Visible;

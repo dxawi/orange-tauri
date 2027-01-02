@@ -387,9 +387,23 @@ public static class PosterLoader
     private static readonly SemaphoreSlim Gate = new(8);
 
     public static async Task<BitmapImage?> LoadAsync(
-        IEnumerable<string> urls, int decodeWidth = 720)
+        IEnumerable<string> urls, int decodeWidth = 540)
     {
-        foreach (var url in urls)
+        var candidates = new List<string>();
+        foreach (var u in urls)
+        {
+            if (string.IsNullOrEmpty(u)) continue;
+            candidates.Add(u);
+            // 原图直连兜底再加 weserv 转 jpg：图床常给伪装 jpg 的 webp，
+            // WinUI 解不了；weserv 输出真 jpg
+            if (u.StartsWith("http", StringComparison.OrdinalIgnoreCase) &&
+                !u.Contains("127.0.0.1") && !u.Contains("weserv.nl") &&
+                !u.Contains("wsrv.nl"))
+                candidates.Add(
+                    "https://images.weserv.nl/?url=" +
+                    Uri.EscapeDataString(u) + "&w=" + decodeWidth + "&q=85&output=jpg");
+        }
+        foreach (var url in candidates)
         {
             if (string.IsNullOrEmpty(url) ||
                 !url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
@@ -397,10 +411,23 @@ public static class PosterLoader
             await Gate.WaitAsync();
             try
             {
-                var bytes = await Http.GetByteArrayAsync(url);
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                req.Headers.TryAddWithoutValidation("User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36");
+                req.Headers.TryAddWithoutValidation("Accept",
+                    "image/jpeg,image/png,image/gif,image/*;q=0.8");
+                using var resp = await Http.SendAsync(req);
+                if (!resp.IsSuccessStatusCode) continue;
+                var bytes = await resp.Content.ReadAsByteArrayAsync();
+                // webp 字节 WinUI 解不了，跳过换下一个候选（weserv jpg）
+                if (bytes.Length > 12 &&
+                    System.Text.Encoding.ASCII.GetString(bytes, 0, 4) == "RIFF" &&
+                    System.Text.Encoding.ASCII.GetString(bytes, 8, 4) == "WEBP")
+                    continue;
                 if (bytes.Length < 100) continue;
                 var img = new BitmapImage { DecodePixelWidth = decodeWidth };
-                using var stream = new InMemoryRandomAccessStream();
+                // stream 不主动 Dispose：BitmapImage 可能延迟解码，关早了图空白
+                var stream = new InMemoryRandomAccessStream();
                 using (var writer = new DataWriter(stream))
                 {
                     writer.WriteBytes(bytes);

@@ -219,6 +219,8 @@ const transcoder = new Transcoder();
 const streamHandler = createStreamHandler({
   proxyUrlFor: (u, h) => proxyUrlFor(u, h),
   userAgent: UA,
+  // Node https 直连被图床拦时换 undici fetch 再试（原生版无 Chromium 栈）
+  fetchImpl: typeof fetch === 'function' ? (u, o) => fetch(u, o) : undefined,
   posterCacheDir: () => path.join(userData, 'poster_cache'),
 });
 const handleStream = streamHandler.handleStream;
