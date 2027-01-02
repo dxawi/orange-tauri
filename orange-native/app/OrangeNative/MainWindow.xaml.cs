@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -15,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.6";
+    private const string AppVersion = "0.6.7";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -150,12 +151,25 @@ public sealed partial class MainWindow : Window
     }
 
     // 播放器在详情页内嵌 / 全屏小窗铺满之间搬家（同一 SwapChainPanel 不重建）
+    // 已经在目标宿主里就不要搬：SwapChainPanel 反复摘挂可能抛异常，
+    // 而 OpenDetail 是 fire-and-forget，异常被吞后详情请求根本没发出去，
+    // 界面就一直停在「加载详情…」（v0.6.6 真机事故）。搬家失败也不能
+    // 挡住详情加载，所以这里兜底不抛。
     private void MovePlayer(bool overlay)
     {
-        if (PlayerRoot.Parent is Microsoft.UI.Xaml.Controls.Panel parent)
-            parent.Children.Remove(PlayerRoot);
-        if (overlay) OverlayHost.Children.Add(PlayerRoot);
-        else InlinePlayerHost.Children.Add(PlayerRoot);
+        try
+        {
+            var target = overlay
+                ? (Microsoft.UI.Xaml.Controls.Panel)OverlayHost
+                : InlinePlayerHost;
+            if (!ReferenceEquals(PlayerRoot.Parent, target))
+            {
+                if (PlayerRoot.Parent is Microsoft.UI.Xaml.Controls.Panel parent)
+                    parent.Children.Remove(PlayerRoot);
+                target.Children.Add(PlayerRoot);
+            }
+        }
+        catch { /* 搬不动就留在原地，详情照常加载 */ }
         OverlayHost.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         InlinePlayerHost.Visibility = overlay ? Visibility.Collapsed : Visibility.Visible;
         DetailPosterHost.Visibility = Visibility.Collapsed;
@@ -703,7 +717,17 @@ public sealed partial class MainWindow : Window
         PlayerHint.Text = "正在加载…";
         try
         {
-            var d = await _sidecar.DetailAsync(siteKey, v.Id) ?? v;
+            // 详情请求加超时+重试一次：蜘蛛单次调用最长挂 90 秒，
+            // 不设限界面会一直停在「加载详情…」没任何反馈
+            Vod? detail = null;
+            for (int attempt = 0; attempt < 2 && detail == null; attempt++)
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                try { detail = await _sidecar.DetailAsync(siteKey, v.Id, cts.Token); }
+                catch (OperationCanceledException) when (attempt == 0)
+                { DetailMeta.Text = "加载详情…（重试中）"; }
+            }
+            var d = detail ?? v;
             if (token != _detailToken) return;
             // 线路去重（Gong 反馈重复）：同名线路保留集数最多的一条，集去重
             d.PlaySources = d.PlaySources
@@ -785,7 +809,12 @@ public sealed partial class MainWindow : Window
                 PlayerHint.Text = "无播放源，换个站试试";
             }
         }
-        catch (Exception ex) { DetailMeta.Text = "详情加载失败：" + ex.Message; }
+        catch (OperationCanceledException)
+        {
+            DetailMeta.Text = "详情加载超时，点返回再进一次或换个站试试";
+            PlayerHint.Text = "详情加载超时";
+        }
+        catch (Exception ex) { DetailMeta.Text = "详情加载失败：" + ErrText(ex); }
     }
 
     // 站方简介常带「欢迎在线观看…分享给朋友…」套话且正文重复两遍，

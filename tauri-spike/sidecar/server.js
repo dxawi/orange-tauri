@@ -710,7 +710,14 @@ const methods = {
   detail: (key, id) => {
     const site = siteByKey(key);
     return cached(`detail|${key}|${id}`, 10 * 60 * 1000, async () => {
-      const vod = await engine.detail(site, id);
+      // 详情总超时 28 秒：蜘蛛单次调用最长挂 90 秒、空结果还重试，
+      // 不设限界面会一直停在「加载详情…」；超时后 inflight 清掉，
+      // 界面重试能真正重新发起，而不是加入同一个挂住的请求
+      const vod = await Promise.race([
+        engine.detail(site, id),
+        new Promise((_, reject) => setTimeout(
+          () => reject(new Error('详情加载超时（28秒），换个站或稍后再试')), 28000)),
+      ]);
       return vod ? withPosterProxy(vod, site) : null;
     }, DISK_STALE_MS,
     (vod) => Boolean(vod && vod.playSources && vod.playSources.length),
