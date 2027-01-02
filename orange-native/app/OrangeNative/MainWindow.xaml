@@ -312,16 +312,18 @@
     <!-- 通栏顶栏一排：品牌 + 导航 + 站点 + 搜索（右留窗口按钮位，标题栏已融入） -->
     <Grid x:Name="TopBar" Grid.Row="0" Background="#F7F5F0" Padding="28,0,150,0"
           BorderBrush="#E8E2D8" BorderThickness="0,0,0,1">
+      <!-- 站点/搜索列弹性收缩（封顶原宽），右 Padding 150 给窗口按钮留位，
+           窄窗口时胶囊变窄而不是被最小化/最大化/关闭盖住 -->
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="Auto"/>
         <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*" MinWidth="8"/>
+        <ColumnDefinition Width="0.9*" MaxWidth="220"/>
+        <ColumnDefinition Width="1.4*" MaxWidth="352"/>
       </Grid.ColumnDefinitions>
       <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
         <Image Source="orange.png" Width="34" Height="34"/>
-        <TextBlock Text="一个橙子" FontSize="18" FontWeight="SemiBold" Foreground="#2B2B2E" VerticalAlignment="Center"/>
+        <TextBlock x:Name="BrandText" Text="一个橙子" FontSize="18" FontWeight="SemiBold" Foreground="#2B2B2E" VerticalAlignment="Center"/>
       </StackPanel>
       <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" Margin="28,0,0,0" VerticalAlignment="Center">
         <Button x:Name="NavHome" Style="{StaticResource NavBtn}" Content="首页" Click="OnNavHome"/>
@@ -330,7 +332,7 @@
         <Button x:Name="NavSettings" Style="{StaticResource NavBtn}" Content="设置" Click="OnNavSettings"/>
       </StackPanel>
       <!-- 站点下拉自绘（ComboBox 模板悬停真机不生效，改按钮+弹出列表+代码悬停） -->
-      <Button x:Name="SiteBtn" Grid.Column="3" Width="208" Height="38" CornerRadius="19" FontSize="14"
+      <Button x:Name="SiteBtn" Grid.Column="3" MaxWidth="208" MinWidth="88" HorizontalAlignment="Stretch" Height="38" CornerRadius="19" FontSize="14"
               Background="#F3EFE7" BorderBrush="#E8E2D8" BorderThickness="1" Foreground="#2B2B2E"
               VerticalAlignment="Center" Margin="0,0,12,0" Padding="16,0" HorizontalContentAlignment="Stretch" Click="OnSiteBtnClick">
         <Grid>
@@ -340,7 +342,7 @@
           <TextBlock Grid.Column="1" Text="⌄" Foreground="#9AA1AB" VerticalAlignment="Center" Margin="6,0,0,0"/>
         </Grid>
       </Button>
-      <Grid Grid.Column="4" Width="340" Height="38" VerticalAlignment="Center">
+      <Grid x:Name="SearchGrid" Grid.Column="4" MaxWidth="340" MinWidth="132" HorizontalAlignment="Stretch" Height="38" VerticalAlignment="Center">
         <AutoSuggestBox x:Name="SearchBox" Height="38" CornerRadius="19" FontSize="14"
                  Background="#F3EFE7" BorderBrush="#E8E2D8" Foreground="#2B2B2E"
                  PlaceholderText="搜索影片（多站）" Padding="6,0,86,0"

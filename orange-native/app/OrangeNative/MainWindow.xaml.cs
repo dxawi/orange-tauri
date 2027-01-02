@@ -127,6 +127,11 @@ public sealed partial class MainWindow : Window
         // 右侧等分网格随面板宽度自适应，不需按宽重建（重建会重置滚动）
         ContentScroll.SizeChanged += (_, _) => { SyncPosterGridSize(); SyncBannerWidth(); };
         ContentStack.SizeChanged += (_, _) => SyncPosterGridSize();
+        // 顶栏窄窗口：站点/搜索胶囊弹性收缩（XAML 星列），再窄先收品牌字，
+        // 搜索按钮永远完整可见、不被右上角窗口按钮盖住
+        TopBar.SizeChanged += (_, _) =>
+            BrandText.Visibility = TopBar.ActualWidth < 1020
+                ? Visibility.Collapsed : Visibility.Visible;
         // 横幅对齐靠实测海报排：网格每次布局完成（缩放/滚动条/列数变化）后重测
         PosterGrid.LayoutUpdated += (_, _) => { SyncPosterGridSize(); SyncBannerWidth(); };
         // 列表下滑接近底部自动加载下一页，不用点「加载更多」
