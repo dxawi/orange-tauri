@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.5";
+    private const string AppVersion = "0.7.6";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -46,6 +46,7 @@ public sealed partial class MainWindow : Window
     private Windows.Graphics.SizeInt32 _preMiniSize;
     private bool _preMiniMaximized, _hasPreMini, _returnToMini;
     private double _sidePanelW;
+    private bool _titleBarDetached;
     private string _savedMode = "";
     private bool _selectMode;
     private long _searchToken;
@@ -160,8 +161,10 @@ public sealed partial class MainWindow : Window
         try
         {
             var tb = AppWindow.TitleBar;
-            // 按钮底透明：小窗/全屏顶栏背景统一透出，不再有错位的黑色矩形块
-            var bg = Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            // 深色时标题栏/按钮底用与播放顶栏一致的不透明黑：
+            // 透明底会透出系统白色非客户区，全屏顶部留一条白线
+            var bg = dark ? Windows.UI.Color.FromArgb(255, 17, 17, 23)
+                          : Windows.UI.Color.FromArgb(0, 0, 0, 0);
             var fg = dark ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
                           : Windows.UI.Color.FromArgb(255, 60, 66, 74);
             tb.BackgroundColor = bg; tb.ForegroundColor = fg;
@@ -1475,17 +1478,40 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            ExtendsContentIntoTitleBar = true;
-            AppWindow.TitleBar.PreferredHeightOption = _fullscreen
-                ? Microsoft.UI.Windowing.TitleBarHeightOption.Collapsed
-                : _mini ? Microsoft.UI.Windowing.TitleBarHeightOption.Tall
-                : Microsoft.UI.Windowing.TitleBarHeightOption.Standard;
+            if (_fullscreen)
+            {
+                // 全屏白线根因：ExtendsContentIntoTitleBar=true 时系统仍保留
+                // 标题栏非客户区，PreferredHeightOption.Collapsed 压不掉最顶
+                // 1px 白线，SetTitleBar 指向的 TopBar 又已隐藏。全屏时彻底
+                // 脱离自定义标题栏，退出再恢复一排顶栏。
+                if (!_titleBarDetached)
+                {
+                    SetTitleBar(null);
+                    ExtendsContentIntoTitleBar = false;
+                    _titleBarDetached = true;
+                }
+            }
+            else
+            {
+                if (_titleBarDetached)
+                {
+                    ExtendsContentIntoTitleBar = true;
+                    SetTitleBar(TopBar);
+                    _titleBarDetached = false;
+                }
+                AppWindow.TitleBar.PreferredHeightOption = _mini
+                    ? Microsoft.UI.Windowing.TitleBarHeightOption.Tall
+                    : Microsoft.UI.Windowing.TitleBarHeightOption.Standard;
+            }
         }
         catch { }
         SetCaptionDark(_fullscreen || _mini);
-        // 全屏/小窗顶部白线一并盖掉
-        RootGrid.Margin = (_fullscreen || _mini)
-            ? new Thickness(0, -2, 0, -2) : new Thickness(0);
+        // 根布局上移 + 顶部黑盖条双保险，盖残留非客户区条
+        // 只全屏上移（小窗上移会让顶栏与窗口按钮错开中心线）
+        RootGrid.Margin = _fullscreen
+            ? new Thickness(0, -4, 0, -4) : new Thickness(0);
+        TopEdgeCover.Visibility = (_fullscreen || _mini)
+            ? Visibility.Visible : Visibility.Collapsed;
         if (!_fullscreen) TopRow.Height = new GridLength(_mini ? 0 : 64);
     }
 
