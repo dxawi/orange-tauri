@@ -6,6 +6,9 @@
 // 与正式 Electron 版行为对齐。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod mpv;
+
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -1013,6 +1016,7 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(Sidecar::default())
         .manage(Shell::default())
+        .manage(mpv::MpvState::default())
         .setup(|app| {
             let shell = app.state::<Shell>();
             load_mini_bounds(app.handle(), &shell);
@@ -1163,7 +1167,15 @@ fn main() {
             minimize_window,
             restore_window,
             open_external,
-            sniff_parse
+            sniff_parse,
+            mpv::mpv_load,
+            mpv::mpv_set_rect,
+            mpv::mpv_pause,
+            mpv::mpv_seek,
+            mpv::mpv_set_volume,
+            mpv::mpv_set_speed,
+            mpv::mpv_stop,
+            mpv::mpv_status
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri spike");

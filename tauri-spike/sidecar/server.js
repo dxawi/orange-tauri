@@ -826,7 +826,7 @@ const methods = {
     const lower = String(url || '').toLowerCase();
     const kind = lower.includes('.m3u8') || lower.includes('type=m3u8') ? 'hls'
       : lower.split('?')[0].endsWith('.flv') ? 'flv' : 'native';
-    return { url: proxyUrlFor(url, headers || {}), rawUrl: url, kind, parse: 0 };
+    return { url: proxyUrlFor(url, headers || {}), rawUrl: url, kind, parse: 0, headers: headers || {} };
   },
   transcode: async (url, reason) => {
     const r = await transcoder.start(String(url || ''), { reason: String(reason || '') });

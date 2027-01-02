@@ -6,6 +6,7 @@
 import {
   cpSync, existsSync, mkdirSync, rmSync, readdirSync, statSync, writeFileSync,
 } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,6 +69,32 @@ function size(dir) {
     total += e.isDirectory() ? size(p) : statSync(p).size;
   }
   return total;
+}
+// 混合版：libmpv-2.dll 随 sidecar-bundle 分发（钉官方 LGPL 版，与原生版同源）。
+// 下载失败直接构建失败，不出缺播放内核的坏包。
+{
+  const version = 'v0.42.0';
+  const name = `libmpv-${version}-x86_64-w64-mingw32-lgpl.zip`;
+  const url = `https://github.com/mpv-player/mpv/releases/download/${version}/${name}`;
+  const zip = join(dst, name);
+  const extract = join(dst, 'libmpv-extract');
+  execFileSync('curl', ['-L', '--fail', '-o', zip, url], { stdio: 'inherit' });
+  mkdirSync(extract, { recursive: true });
+  execFileSync('tar', ['-xf', zip, '-C', extract], { stdio: 'inherit' });
+  const find = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) { const r = find(p); if (r) return r; }
+      else if (e.name === 'libmpv-2.dll') return p;
+    }
+    return null;
+  };
+  const dll = find(extract);
+  if (!dll) { console.error('libmpv-2.dll not in official zip'); process.exit(1); }
+  cpSync(dll, join(dst, 'libmpv-2.dll'));
+  rmSync(zip, { force: true });
+  rmSync(extract, { recursive: true, force: true });
+  console.log('libmpv bundled:', version);
 }
 console.log('sidecar bundle:', dst,
   (size(dst) / 1024 / 1024).toFixed(1) + 'MB (不含 node.exe)');

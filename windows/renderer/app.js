@@ -10,6 +10,8 @@ const state = {
   miniDesktop: false, miniWasPlaying: false, miniPosition: 0, currentStream: null, pendingStartAt: 0, playingTitle: '', playing: null,
 };
 let hls = null;
+// 混合版：原版界面不动，播放器换原生 libmpv（状态同步回 #player）
+if (window.OrangeMpv && window.__TAURI__) OrangeMpv.install($('#player'));
 let flvPlayer = null;
 // 分片在途跟踪：hls.startLoad() 不是无害的“踢一下”——它会先
 // stopLoad() 中止正在下载的分片并重置加载器（hls.js 1.7.5 源码
@@ -1071,6 +1073,7 @@ function renderEpisodes() {
 
 function stopPlayer(video) {
   wantPlaying = false;
+  if (window.OrangeMpv) OrangeMpv.stop();
   clearVideoResolution();
   if (hls) { hls.destroy(); hls = null; }
   hlsFragLoading = 0;
@@ -1141,6 +1144,24 @@ async function attachPlayer(video, url, kind, isLive = false, triedFallback = fa
   if (startAt > 0) state.pendingStartAt = startAt;
   stopPlayer(video);
   video.playbackRate = state.playbackRate;
+  if (window.OrangeMpv && window.__TAURI__) {
+    // mpv 直连优先（原生版不卡的路径）：有 rawUrl+headers 时绕开本地
+    // 代理分片转发；无 headers 时走代理清单（保留去广/防盗链处理）。
+    const data = window.__mpvPlayData || {};
+    const headers = data.headers || {};
+    const direct = data.rawUrl && /^https?:/i.test(data.rawUrl)
+      && Object.keys(headers).length > 0 && !url.includes('/proxy?');
+    const playUrl = direct ? data.rawUrl : url;
+    try {
+      await OrangeMpv.load(playUrl, direct ? headers : {}, startAt);
+    } catch (e) {
+      return { ok: false, reason: 'error' };
+    }
+    if (seq !== attachSeq) return { ok: false, reason: 'error' };
+    const r = await OrangeMpv.waitPlaying(35000);
+    if (r.ok && !isLive) state.currentStream = { url, kind };
+    return r;
+  }
   // hls/flv 组件（合计约 770KB）首屏不加载，第一次播放时才拉，启动先出界面
   try {
     if (kind === 'hls' && !window.Hls) await loadScriptOnce('vendor/hls.min.js');
@@ -1751,6 +1772,7 @@ async function playEpisode(sourceIndex, epIndex, triedSources = new Set(), start
   triedSources.add(sourceIndex);
   try {
     const data = await resolvePlay(state.detailSiteKey, source.name, ep.id);
+    window.__mpvPlayData = data;
     const attached = await attachPlayer($('#player'), data.url, data.kind, false, false, false, startAt);
     if (!attached.ok) {
       const err = new Error(attached.reason === 'timeout'
