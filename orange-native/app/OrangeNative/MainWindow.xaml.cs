@@ -15,7 +15,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.6.0";
+    private const string AppVersion = "0.6.1";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
@@ -33,7 +33,8 @@ public sealed partial class MainWindow : Window
     private int _flagIndex, _epIndex;
     private readonly List<Button> _flagButtons = new();
     private bool _epReverse; private int _epGroup;
-    private bool _mini, _fullscreen, _seeking, _ready;
+    private bool _mini, _fullscreen, _seeking, _ready, _playing;
+    private string _savedMode = "";
     private long _searchToken;
     private readonly DispatcherTimer _tick = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private DateTime _lastSave = DateTime.MinValue;
@@ -84,15 +85,67 @@ public sealed partial class MainWindow : Window
             tb.ButtonHoverForegroundColor = Windows.UI.Color.FromArgb(255, 194, 65, 12);
             tb.ButtonPressedBackgroundColor = Windows.UI.Color.FromArgb(255, 255, 237, 213);
             tb.ButtonPressedForegroundColor = Windows.UI.Color.FromArgb(255, 194, 65, 12);
+            SetCaptionDark(false);
         }
         catch { }
         SetNavSelected(NavHome); // 首页初始橙底白字
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1360, 860));
         Closed += OnClosed;
         if (Content is FrameworkElement root) root.KeyDown += OnRootKeyDown;
+        EpisodePanelScroll.PointerWheelChanged += (_, e) =>
+        {
+            int d = e.GetCurrentPoint(EpisodePanelScroll).Properties.MouseWheelDelta;
+            EpisodePanelScroll.ChangeView(null,
+                Math.Max(0, EpisodePanelScroll.VerticalOffset - d), null, true);
+            e.Handled = true;
+        };
         _tick.Tick += (_, _) => OnTick();
         _tick.Start();
         _ = BootAsync();
+    }
+
+
+    // 窗口按钮配色：浅色页米白、播放全屏/小窗纯黑（治顶部白条、白/红悬停突兀）
+    private void SetCaptionDark(bool dark)
+    {
+        try
+        {
+            var tb = AppWindow.TitleBar;
+            var bg = dark ? Windows.UI.Color.FromArgb(255, 0, 0, 0)
+                          : Windows.UI.Color.FromArgb(0, 0, 0, 0);
+            var fg = dark ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
+                          : Windows.UI.Color.FromArgb(255, 60, 66, 74);
+            tb.BackgroundColor = bg; tb.ForegroundColor = fg;
+            tb.InactiveBackgroundColor = bg; tb.InactiveForegroundColor = fg;
+            tb.ButtonBackgroundColor = bg; tb.ButtonForegroundColor = fg;
+            tb.ButtonInactiveBackgroundColor = bg;
+            tb.ButtonInactiveForegroundColor = fg;
+            tb.ButtonHoverBackgroundColor = dark
+                ? Windows.UI.Color.FromArgb(255, 42, 42, 42)
+                : Windows.UI.Color.FromArgb(255, 237, 232, 222);
+            tb.ButtonHoverForegroundColor = dark
+                ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
+                : Windows.UI.Color.FromArgb(255, 194, 65, 12);
+            tb.ButtonPressedBackgroundColor = tb.ButtonHoverBackgroundColor;
+            tb.ButtonPressedForegroundColor = tb.ButtonHoverForegroundColor;
+            RootGrid.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(dark
+                ? Windows.UI.Color.FromArgb(255, 0, 0, 0)
+                : Windows.UI.Color.FromArgb(255, 247, 245, 240));
+        }
+        catch { }
+    }
+
+    // 播放器在详情页内嵌 / 全屏小窗铺满之间搬家（同一 SwapChainPanel 不重建）
+    private void MovePlayer(bool overlay)
+    {
+        if (PlayerRoot.Parent is Microsoft.UI.Xaml.Controls.Panel parent)
+            parent.Children.Remove(PlayerRoot);
+        if (overlay) OverlayHost.Children.Add(PlayerRoot);
+        else InlinePlayerHost.Children.Add(PlayerRoot);
+        OverlayHost.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
+        InlinePlayerHost.Visibility = overlay ? Visibility.Collapsed : Visibility.Visible;
+        DetailPosterHost.Visibility = overlay || _playing
+            ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private async Task BootAsync()
@@ -117,7 +170,7 @@ public sealed partial class MainWindow : Window
             {
                 // 片尾切集/手动切集后旧流 ended 不再连环跳一集
                 if (_loadingEpisode || DateTime.UtcNow < _ignoreEndedUntil) return;
-                if (PlayerLayer.Visibility != Visibility.Visible) return;
+                if (!_playing) return;
                 _ = PlayEpisodeAsync(_epIndex + 1);
             };
             _player.Error += OnPlayerError;
@@ -171,20 +224,12 @@ public sealed partial class MainWindow : Window
         else EmptyText.Text = "没有可用站，换个配置试试";
     }
 
-    private async Task LoadTmdbAsync()
-    {
-        try
-        {
-            var t = await _sidecar.TmdbHomeAsync();
-            ShowPosters(t.List, "热门推荐 · 点海报多站搜索");
-        }
-        catch { EmptyText.Text = "推荐加载失败，去设置里填配置地址"; }
-    }
 
     private void ShowPosters(List<Vod> list, string title,
         bool showBanner = true, bool keepScroll = false)
     {
         LoadMoreBtn.Visibility = Visibility.Collapsed;
+        ClearSavedBtn.Visibility = Visibility.Collapsed; _savedMode = "";
         SectionTitle.Text = title;
         PosterGrid.ItemsSource = list;
         EmptyText.Text = list.Count == 0 ? "这里还没有内容" : "";
@@ -207,12 +252,13 @@ public sealed partial class MainWindow : Window
     // 线路/分组药丸悬停兜底：代码事件改色，不只靠模板 VisualState
     private static void ChipHover(Button b, Func<bool> selected)
     {
-        b.PointerEntered += (_, _) => { b.Background = Brush(255, 227, 194); b.Foreground = Brush(194, 65, 12); };
+        b.PointerEntered += (_, _) => { if (!selected()) { b.Background = Brush(255, 243, 232); b.Foreground = Brush(194, 65, 12); b.BorderBrush = Brush(249, 115, 22); } };
         b.PointerExited += (_, _) =>
         {
             bool on = selected();
-            b.Background = on ? Brush(255, 243, 232) : Brush(255, 253, 249);
-            b.Foreground = on ? Brush(194, 65, 12) : Brush(43, 43, 46);
+            b.Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249);
+            b.Foreground = on ? Brush(255, 255, 255) : Brush(43, 43, 46);
+            b.BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216);
         };
     }
 
@@ -255,6 +301,14 @@ public sealed partial class MainWindow : Window
             Content = panel,
             MaxHeight = 520,
             Padding = new Thickness(6),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        };
+        // Flyout 里滚轮默认不滚列表（Gong 真机反馈换源滚动无效），手动接管
+        scroll.PointerWheelChanged += (_, e) =>
+        {
+            int d = e.GetCurrentPoint(scroll).Properties.MouseWheelDelta;
+            scroll.ChangeView(null, Math.Max(0, scroll.VerticalOffset - d), null, true);
+            e.Handled = true;
         };
         return new Flyout { Content = scroll };
     }
@@ -401,7 +455,7 @@ public sealed partial class MainWindow : Window
             var fallback = Vod.NormalizePic(v.Pic);
             if (!string.IsNullOrEmpty(fallback) && fallback != v.DisplayPic)
             {
-                try { img.Source = new BitmapImage(new Uri(fallback)) { DecodePixelWidth = 360 }; }
+                try { img.Source = new BitmapImage(new Uri(fallback)) { DecodePixelWidth = 720 }; }
                 catch { }
             }
         }
@@ -414,7 +468,7 @@ public sealed partial class MainWindow : Window
 
     private void LeavePlayerIfOpen()
     {
-        if (PlayerLayer.Visibility == Visibility.Visible)
+        if (_playing)
             OnClosePlayer(this, new RoutedEventArgs());
     }
 
@@ -451,6 +505,7 @@ public sealed partial class MainWindow : Window
         SettingsLayer.Visibility = Visibility.Collapsed;
         ++_navToken;
         ShowPosters(VisibleSaved(_store.Favorites), "收藏", showBanner: false);
+        _savedMode = "fav"; ClearSavedBtn.Visibility = Visibility.Visible; ClearSavedBtn.Content = "清除收藏";
     }
 
     private void OnNavHistory(object sender, RoutedEventArgs e)
@@ -461,6 +516,7 @@ public sealed partial class MainWindow : Window
         SettingsLayer.Visibility = Visibility.Collapsed;
         ++_navToken;
         ShowPosters(VisibleSaved(_store.History), "历史记录", showBanner: false);
+        _savedMode = "history"; ClearSavedBtn.Visibility = Visibility.Visible; ClearSavedBtn.Content = "清除历史记录";
     }
 
     private void OnNavSettings(object sender, RoutedEventArgs e)
@@ -580,7 +636,7 @@ public sealed partial class MainWindow : Window
         string siteKey = v.SiteKey ?? "";
         if (siteKey.Length == 0)
         {
-            // TMDB 推荐无站：自动多站搜索片名（不能拿当前站的 id 硬加载详情）
+            // 无站条目：自动多站搜索片名（不能拿当前站的 id 硬加载详情）
             DetailLayer.Visibility = Visibility.Collapsed;
             SearchBox.Text = v.Name;
             OnSearch(this, new RoutedEventArgs());
@@ -593,7 +649,9 @@ public sealed partial class MainWindow : Window
         DetailMeta.Text = "加载详情…";
         DetailContent.Text = "";
         FlagBar.Children.Clear(); _flagButtons.Clear();
-        EpisodeGrid.ItemsSource = null;
+        EpisodeList.Children.Clear(); EpisodeGroupBar.Children.Clear();
+        DetailSource.Text = v.SiteName.Length > 0 ? "来源：" + v.SiteName : "";
+        InlinePlayerHost.Visibility = Visibility.Collapsed; DetailPosterHost.Visibility = Visibility.Visible;
         DetailPic.Source = null;
         try { DetailPic.Source = new BitmapImage(new Uri(v.DisplayPic)); } catch { }
         try
@@ -609,6 +667,7 @@ public sealed partial class MainWindow : Window
                 ps.Episodes = ps.Episodes
                     .GroupBy(e => (e.Name ?? "") + "|" + (e.Id ?? ""))
                     .Select(g => g.First()).ToList();
+            DetailSource.Text = "来源：" + v.SiteName;
             d.SiteKey = siteKey;
             d.SiteName = v.SiteName;
             _detailVod = d;
@@ -637,7 +696,7 @@ public sealed partial class MainWindow : Window
                 ChipHover(b, () => idx == _flagIndex);
                 b.Click += (_, _) => SelectFlag(idx);
                 double w = flag.Length * 16 + 44;
-                if (row == null || rowWidth + w > 1080)
+                if (row == null || rowWidth + w > 340)
                 {
                     row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                     FlagBar.Children.Add(row); rowWidth = 0;
@@ -659,7 +718,7 @@ public sealed partial class MainWindow : Window
                     var eps = d.PlaySources[_flagIndex].Episodes;
                     if (ep >= 0 && ep < eps.Count)
                     {
-                        _epGroup = (_epReverse ? eps.Count - 1 - ep : ep) / 50;
+                        _epGroup = (_epReverse ? eps.Count - 1 - ep : ep) / 20;
                         RenderEpisodes();
                     }
                 }
@@ -678,13 +737,13 @@ public sealed partial class MainWindow : Window
             {
                 bool on = i == idx;
                 b.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
-                    ? Windows.UI.Color.FromArgb(255, 255, 243, 232)
+                    ? Windows.UI.Color.FromArgb(255, 249, 115, 22)
                     : Windows.UI.Color.FromArgb(255, 255, 253, 249));
                 b.BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
-                    ? Windows.UI.Color.FromArgb(255, 245, 195, 154)
+                    ? Windows.UI.Color.FromArgb(255, 249, 115, 22)
                     : Windows.UI.Color.FromArgb(255, 232, 226, 216));
                 b.Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(on
-                    ? Windows.UI.Color.FromArgb(255, 194, 65, 12)
+                    ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
                     : Windows.UI.Color.FromArgb(255, 43, 43, 46));
                 b.FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
                                   : Microsoft.UI.Text.FontWeights.Normal;
@@ -700,53 +759,82 @@ public sealed partial class MainWindow : Window
         RenderEpisodes();
     }
 
-    // 选集分组（每组50集）+倒序；分组按钮换行排，无滚动条挡字
+    // 选集分组（原版每组20集 1-20/21-35）+倒序，选中橙底白字，悬停橙框
     private void RenderEpisodes()
     {
         if (_detailVod == null || _flagIndex >= _detailVod.PlaySources.Count) return;
-        var eps = _detailVod.PlaySources[_flagIndex].Episodes.ToList();
-        if (_epReverse) eps.Reverse();
-        const int size = 50;
-        int groups = (eps.Count + size - 1) / size;
+        var all = _detailVod.PlaySources[_flagIndex].Episodes;
+        var order = Enumerable.Range(0, all.Count).ToList();
+        if (_epReverse) order.Reverse();
+        const int size = 20;
+        int groups = (order.Count + size - 1) / size;
         _epGroup = Math.Clamp(_epGroup, 0, Math.Max(0, groups - 1));
         EpisodeGroupBar.Children.Clear();
         if (groups > 1)
         {
-            StackPanel? row = null; double rowWidth = 0;
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            EpisodeGroupBar.Children.Add(row);
+            double rowWidth = 0;
             for (int g = 0; g < groups; g++)
             {
                 int gg = g;
-                int from = g * size + 1, to = Math.Min(eps.Count, (g + 1) * size);
+                int from = g * size + 1, to = Math.Min(order.Count, (g + 1) * size);
+                bool on = g == _epGroup;
                 var b = new Button
                 {
                     Content = $"{from}-{to}",
                     Style = (Style)RootGrid.Resources["ChipBtn"],
-                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(g == _epGroup
-                        ? Windows.UI.Color.FromArgb(255, 255, 243, 232)
-                        : Windows.UI.Color.FromArgb(255, 255, 253, 249)),
-                    BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(g == _epGroup
-                        ? Windows.UI.Color.FromArgb(255, 245, 195, 154)
-                        : Windows.UI.Color.FromArgb(255, 232, 226, 216)),
-                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(g == _epGroup
-                        ? Windows.UI.Color.FromArgb(255, 194, 65, 12)
-                        : Windows.UI.Color.FromArgb(255, 43, 43, 46)),
+                    Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
+                    BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216),
+                    Foreground = on ? Brush(255, 255, 255) : Brush(43, 43, 46),
+                    FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
+                                    : Microsoft.UI.Text.FontWeights.Normal,
                 };
                 ChipHover(b, () => gg == _epGroup);
                 b.Click += (_, _) => { _epGroup = gg; RenderEpisodes(); };
-                double w = 96;
-                if (row == null || rowWidth + w > 1080)
+                if (rowWidth + 96 > 340)
                 {
                     row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                     EpisodeGroupBar.Children.Add(row); rowWidth = 0;
                 }
-                row.Children.Add(b); rowWidth += w + 8;
+                row.Children.Add(b); rowWidth += 96;
             }
         }
-        EpisodeGrid.ItemsSource = eps.Skip(_epGroup * size).Take(size).ToList();
+        EpisodeList.Children.Clear();
+        var page = order.Skip(_epGroup * size).Take(size).ToList();
+        for (int i = 0; i < page.Count; i += 3)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            foreach (int epIdx in page.Skip(i).Take(3))
+            {
+                int idx = epIdx;
+                bool on = _playing && idx == _epIndex;
+                var b = new Button
+                {
+                    Content = all[idx].Name,
+                    Width = 108, Height = 42,
+                    CornerRadius = new CornerRadius(8),
+                    FontSize = 13.5,
+                    Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
+                    BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216),
+                    BorderThickness = new Thickness(1),
+                    Foreground = on ? Brush(255, 255, 255) : Brush(43, 43, 46),
+                    FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
+                                    : Microsoft.UI.Text.FontWeights.Normal,
+                };
+                b.PointerEntered += (_, _) =>
+                { if (!(_playing && idx == _epIndex)) { b.BorderBrush = Brush(249, 115, 22); b.Foreground = Brush(194, 65, 12); b.Background = Brush(255, 243, 232); } };
+                b.PointerExited += (_, _) =>
+                { if (!(_playing && idx == _epIndex)) { b.BorderBrush = Brush(232, 226, 216); b.Foreground = Brush(43, 43, 46); b.Background = Brush(255, 253, 249); } };
+                b.Click += (_, _) => { _autoRetry = 0; _ = PlayEpisodeAsync(idx); };
+                row.Children.Add(b);
+            }
+            EpisodeList.Children.Add(row);
+        }
     }
 
-    private void OnCloseDetail(object sender, RoutedEventArgs e) =>
-        DetailLayer.Visibility = Visibility.Collapsed;
+    private void OnCloseDetail(object sender, RoutedEventArgs e) { LeavePlayerIfOpen();
+        DetailLayer.Visibility = Visibility.Collapsed; }
 
     private void UpdateFavBtn()
     {
@@ -788,14 +876,6 @@ public sealed partial class MainWindow : Window
         OnSearch(this, new RoutedEventArgs());
     }
 
-    private void OnEpisodeClick(object sender, ItemClickEventArgs e)
-    {
-        if (_detailVod == null || e.ClickedItem is not Episode ep) return;
-        _epIndex = _detailVod.PlaySources[_flagIndex].Episodes.IndexOf(ep);
-        _autoRetry = 0;
-        _ = PlayEpisodeAsync(_epIndex);
-    }
-
     private async Task PlayEpisodeAsync(int epIndex)
     {
         if (_detailVod == null || _player == null) return;
@@ -806,11 +886,12 @@ public sealed partial class MainWindow : Window
         _loadingEpisode = true;
         _resumeSeekSent = false;
         _ignoreEndedUntil = DateTime.UtcNow.AddMinutes(5);
-        if (EpisodeGrid.ItemsSource is List<Episode> shown)
-            EpisodeGrid.SelectedIndex = shown.IndexOf(src.Episodes[epIndex]);
+        RenderEpisodes();
         RefreshSkipLabels();
         var ep = src.Episodes[epIndex];
-        PlayerLayer.Visibility = Visibility.Visible;
+        _playing = true;
+        if (!_fullscreen && !_mini) MovePlayer(false);
+        DetailScroll.ChangeView(null, 0, null);
         PlayerTitle.Text = $"{_detailVod.Name} · {src.Flag} · {ep.Name}";
         PlayerHint.Visibility = Visibility.Visible;
         PlayerHint.Text = "正在解析…";
@@ -901,7 +982,7 @@ public sealed partial class MainWindow : Window
 
     private void OnTick()
     {
-        if (_player == null || PlayerLayer.Visibility != Visibility.Visible) return;
+        if (_player == null || !_playing) return;
         double pos = _player.Position, dur = _player.Duration;
         if (_resumeAt > 10 && dur > 0 && pos < _resumeAt - 5 && !_resumeSeekSent)
         {
@@ -931,7 +1012,7 @@ public sealed partial class MainWindow : Window
         }
         ApplySkip(pos, dur);
         // 全屏 3 秒无鼠标移动藏控制条，动一下回来；暂停时不藏
-        bool showBars = !_fullscreen || _player.Paused ||
+        bool showBars = (!_fullscreen && !_mini) || _player.Paused ||
             (DateTime.UtcNow - _lastPointerMove).TotalSeconds < 3;
         PlayerTopBar.Visibility = showBars ? Visibility.Visible : Visibility.Collapsed;
         PlayerBottomBar.Visibility = showBars ? Visibility.Visible : Visibility.Collapsed;
@@ -1056,8 +1137,13 @@ public sealed partial class MainWindow : Window
         _player?.Stop();
         if (_fullscreen) ToggleFullscreen();
         EpisodePanel.Visibility = Visibility.Collapsed;
-        PlayerLayer.Visibility = Visibility.Collapsed;
+        _playing = false;
         if (_mini) OnMini(sender, e);
+        MovePlayer(false);
+        InlinePlayerHost.Visibility = Visibility.Collapsed;
+        DetailPosterHost.Visibility = Visibility.Visible;
+        SetCaptionDark(false);
+        RenderEpisodes();
     }
 
     private void OnFullscreen(object sender, RoutedEventArgs e) => ToggleFullscreen();
@@ -1073,6 +1159,8 @@ public sealed partial class MainWindow : Window
         // 3 秒无鼠标移动自动藏（OnTick），动一下回来。退出恢复顶栏。
         TopBar.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
         MainArea.Visibility = _fullscreen ? Visibility.Collapsed : Visibility.Visible;
+        MovePlayer(_fullscreen);
+        SetCaptionDark(_fullscreen);
         PlayerTopBar.Visibility = Visibility.Visible;
         PlayerBottomBar.Visibility = Visibility.Visible;
         AppWindow.SetPresenter(_fullscreen
@@ -1094,6 +1182,10 @@ public sealed partial class MainWindow : Window
         SpeedBtn.Visibility = miniVis;
         EpisodeBtn.Visibility = miniVis;
         if (_mini) EpisodePanel.Visibility = Visibility.Collapsed;
+        TopBar.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
+        MainArea.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
+        MovePlayer(_mini);
+        SetCaptionDark(_mini);
         VolumeSlider.Visibility = miniVis;
         AppWindow.Resize(_mini
             ? new Windows.Graphics.SizeInt32(520, 340)
@@ -1196,7 +1288,7 @@ public sealed partial class MainWindow : Window
         PlayerHint.Visibility = Visibility.Visible;
         PlayerHint.Text = msg;
         if (!msg.Contains("加载失败") || _detailVod == null) return;
-        if (PlayerLayer.Visibility != Visibility.Visible) return;
+        if (!_playing) return;
         if (_autoRetry >= 2) return;
         for (int i = 1; i <= _detailVod.PlaySources.Count; i++)
         {
@@ -1217,7 +1309,7 @@ public sealed partial class MainWindow : Window
     private void OnRootKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (e.Key == VirtualKey.Escape &&
-            PlayerLayer.Visibility != Visibility.Visible)
+            !_playing)
         {
             if (DetailLayer.Visibility == Visibility.Visible)
                 DetailLayer.Visibility = Visibility.Collapsed;
@@ -1227,7 +1319,7 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (PlayerLayer.Visibility != Visibility.Visible || _player == null) return;
+        if (!_playing || _player == null) return;
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(
             (Content as FrameworkElement)?.XamlRoot);
         if (focused is TextBox or AutoSuggestBox or ComboBox) return;
@@ -1261,17 +1353,20 @@ public sealed partial class MainWindow : Window
         _lastPointerMove = DateTime.UtcNow;
 
     // ---------- 设置层杂项 ----------
-    private async void OnClearHistory(object sender, RoutedEventArgs e)
+    private async void OnClearSaved(object sender, RoutedEventArgs e)
     {
-        _store.History.Clear();
-        try { await _sidecar.SetStoreAsync(new { history = _store.History }, "native"); } catch { }
-        SettingsStatus.Text = "历史记录已清除";
-    }
-    private async void OnClearFavorites(object sender, RoutedEventArgs e)
-    {
-        _store.Favorites.Clear();
-        try { await _sidecar.SetStoreAsync(new { favorites = _store.Favorites }, "native"); } catch { }
-        SettingsStatus.Text = "收藏已清除";
+        if (_savedMode == "history")
+        {
+            _store.History.Clear();
+            try { await _sidecar.SetStoreAsync(new { history = _store.History }, "native"); } catch { }
+            OnNavHistory(sender, e);
+        }
+        else if (_savedMode == "fav")
+        {
+            _store.Favorites.Clear();
+            try { await _sidecar.SetStoreAsync(new { favorites = _store.Favorites }, "native"); } catch { }
+            OnNavFav(sender, e);
+        }
     }
 
     // ---------- 本地偏好落盘 ----------

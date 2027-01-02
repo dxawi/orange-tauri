@@ -475,9 +475,6 @@ public sealed class SidecarClient : IDisposable, IAsyncDisposable
     public Task<ConfigPayload> LoadConfigAsync(string url, CancellationToken cancellationToken = default)
         => RpcAsync<ConfigPayload>("loadConfig", new object?[] { url }, cancellationToken);
 
-    /// <summary>TMDB 推荐。categoryId 传 movie/tv/trending，空 = 热门电影。</summary>
-    public Task<TmdbHomeData> TmdbHomeAsync(string? categoryId = null, CancellationToken cancellationToken = default)
-        => RpcAsync<TmdbHomeData>("tmdbHome", new object?[] { categoryId ?? "" }, cancellationToken);
 
     public Task<HomeData> HomeAsync(string siteKey, CancellationToken cancellationToken = default)
         => RpcAsync<HomeData>("home", new object?[] { siteKey }, cancellationToken);

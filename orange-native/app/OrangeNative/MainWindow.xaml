@@ -51,6 +51,29 @@
         <Setter Property="Padding" Value="22,0"/>
         <Setter Property="FontSize" Value="14"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Template"><Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="OrangeBorder" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="19">
+              <VisualStateManager.VisualStateGroups>
+                <VisualStateGroup x:Name="CommonStates">
+                  <VisualState x:Name="Normal"/>
+                  <VisualState x:Name="PointerOver"><VisualState.Setters>
+                    <Setter Target="OrangeBorder.Background" Value="#EA580C"/>
+                    <Setter Target="OrangeBorder.BorderBrush" Value="#EA580C"/>
+                    <Setter Target="OrangeText.Foreground" Value="White"/>
+                  </VisualState.Setters></VisualState>
+                  <VisualState x:Name="Pressed"><VisualState.Setters>
+                    <Setter Target="OrangeBorder.Background" Value="#C2410C"/>
+                    <Setter Target="OrangeText.Foreground" Value="White"/>
+                  </VisualState.Setters></VisualState>
+                </VisualStateGroup>
+              </VisualStateManager.VisualStateGroups>
+              <ContentPresenter x:Name="OrangeText" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}"/>
+            </Border>
+          </ControlTemplate></Setter.Value></Setter>
       </Style>
       <!-- 白底描边药丸（返回/收藏/加载更多/设置次按钮） -->
       <Style x:Key="PillBtn" TargetType="Button">
@@ -62,6 +85,29 @@
         <Setter Property="Height" Value="38"/>
         <Setter Property="Padding" Value="18,0"/>
         <Setter Property="FontSize" Value="14"/>
+        <Setter Property="Template"><Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="PillBorder" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="19">
+              <VisualStateManager.VisualStateGroups>
+                <VisualStateGroup x:Name="CommonStates">
+                  <VisualState x:Name="Normal"/>
+                  <VisualState x:Name="PointerOver"><VisualState.Setters>
+                    <Setter Target="PillBorder.Background" Value="#FFF3E8"/>
+                    <Setter Target="PillBorder.BorderBrush" Value="#F5C39A"/>
+                    <Setter Target="PillText.Foreground" Value="#C2410C"/>
+                  </VisualState.Setters></VisualState>
+                  <VisualState x:Name="Pressed"><VisualState.Setters>
+                    <Setter Target="PillBorder.Background" Value="#FFEDD5"/>
+                    <Setter Target="PillText.Foreground" Value="#C2410C"/>
+                  </VisualState.Setters></VisualState>
+                </VisualStateGroup>
+              </VisualStateManager.VisualStateGroups>
+              <ContentPresenter x:Name="PillText" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}"/>
+            </Border>
+          </ControlTemplate></Setter.Value></Setter>
       </Style>
       <!-- 线路/分组/倒序小药丸：选中浅橙底深橙字（代码设置），悬停明显 -->
       <Style x:Key="ChipBtn" TargetType="Button">
@@ -319,11 +365,14 @@
               <TextBlock x:Name="BannerTitle" FontSize="32" FontWeight="SemiBold" Foreground="White"/>
               <TextBlock x:Name="BannerRemark" Foreground="#E8E8EE" FontSize="14"/>
               <Button Content="▶ 立即观看" HorizontalAlignment="Left" Click="OnBannerPlay"
-                      Background="White" Foreground="#2B2B2E" BorderThickness="0" CornerRadius="20" Height="40"
+                      Background="#F97316" Foreground="White" BorderThickness="0" CornerRadius="20" Height="40"
                       Padding="28,0" FontSize="14.5" FontWeight="SemiBold"/>
             </StackPanel>
           </Grid>
-          <TextBlock x:Name="SectionTitle" Text="推荐" FontSize="19" FontWeight="SemiBold" Foreground="#2B2B2E"/>
+          <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock x:Name="SectionTitle" Text="推荐" FontSize="19" FontWeight="SemiBold" Foreground="#2B2B2E" VerticalAlignment="Center"/>
+          <Button Grid.Column="1" x:Name="ClearSavedBtn" Style="{StaticResource PillBtn}" Content="清除全部" Visibility="Collapsed" Click="OnClearSaved"/>
+          </Grid>
           <GridView x:Name="PosterGrid" SelectionMode="None" IsItemClickEnabled="True"
                     ItemClick="OnPosterClick">
             <GridView.ItemTemplate>
@@ -383,74 +432,32 @@
                   <Button Style="{StaticResource PillBtn}" Content="检查更新" Click="OnCheckUpdate"/>
                   <Button Style="{StaticResource PillBtn}" Content="返回" Click="OnCloseSettings"/>
                 </StackPanel>
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Button Style="{StaticResource PillBtn}" Content="清除历史记录" Click="OnClearHistory"/>
-                  <Button Style="{StaticResource PillBtn}" Content="清除收藏" Click="OnClearFavorites"/>
-                </StackPanel>
                 <TextBlock x:Name="SettingsStatus" Foreground="#C2410C" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
-            <TextBlock Text="原生版 0.6.0 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+            <TextBlock Text="原生版 0.6.1 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                        Foreground="#6B6F76" FontSize="12.5"/>
           </StackPanel>
         </ScrollViewer>
       </Grid>
 
-      <!-- 详情层（浅色） -->
+      <!-- 详情/播放页（原版布局）：左播放器+简介，右来源/线路/选集分组 -->
       <Grid Grid.Row="0" Grid.RowSpan="2" x:Name="DetailLayer" Background="#F7F5F0" Visibility="Collapsed">
-        <ScrollViewer Padding="32,20,32,40">
+        <ScrollViewer x:Name="DetailScroll" Padding="32,20,32,40">
           <StackPanel Spacing="16" MaxWidth="1400">
             <Button Style="{StaticResource PillBtn}" Content="← 返回" Click="OnCloseDetail" HorizontalAlignment="Left"/>
-            <Grid>
+            <Grid ColumnSpacing="20">
               <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="220"/>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="384"/>
               </Grid.ColumnDefinitions>
-              <Grid Grid.Column="0" Height="300" CornerRadius="12" Background="#EDE8DE">
-                <Image x:Name="DetailPic" Stretch="UniformToFill"/>
-              </Grid>
-              <StackPanel Grid.Column="1" Margin="24,0,0,0" Spacing="8">
-                <TextBlock x:Name="DetailTitle" FontSize="28" FontWeight="SemiBold" Foreground="#2B2B2E" TextWrapping="Wrap"/>
-                <TextBlock x:Name="DetailMeta" Foreground="#6B6F76" FontSize="13.5" TextWrapping="Wrap"/>
-                <TextBlock x:Name="DetailContent" Foreground="#33383F" FontSize="13.5" TextWrapping="Wrap"/>
-                <StackPanel Orientation="Horizontal" Spacing="8">
-                  <Button x:Name="FavBtn" Style="{StaticResource PillBtn}" Content="☆ 收藏" Foreground="#C2410C" BorderBrush="#F5C39A" Click="OnToggleFav"/>
-                  <Button Style="{StaticResource PillBtn}" Content="多站搜索" Click="OnDetailSearch"/>
-                </StackPanel>
-              </StackPanel>
-            </Grid>
-            <Border Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="20,16">
-              <StackPanel Spacing="12">
-                <TextBlock Text="线路" FontSize="14" FontWeight="SemiBold" Foreground="#6B6F76"/>
-                <StackPanel x:Name="FlagBar" Spacing="8"/>
-                <Grid>
-                  <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                  <TextBlock Text="选集" FontSize="14" FontWeight="SemiBold" Foreground="#6B6F76" VerticalAlignment="Center"/>
-                  <Button Grid.Column="1" x:Name="ReverseBtn" Style="{StaticResource ChipBtn}" Content="倒序" Click="OnReverseEpisodes"/>
+              <StackPanel Grid.Column="0" Spacing="16">
+                <Grid x:Name="DetailPosterHost" Height="300" CornerRadius="12" Background="#EDE8DE">
+                  <Image x:Name="DetailPic" Stretch="UniformToFill"/>
                 </Grid>
-                <StackPanel x:Name="EpisodeGroupBar" Spacing="8"/>
-                <GridView x:Name="EpisodeGrid" SelectionMode="Single" IsItemClickEnabled="True"
-                          ItemClick="OnEpisodeClick">
-                  <GridView.ItemTemplate>
-                    <DataTemplate>
-                      <Border Background="#FFFDF9" BorderBrush="#E8E2D8" BorderThickness="1" CornerRadius="8"
-                              Padding="14,9" MinWidth="92" Margin="0,0,4,6">
-                        <TextBlock Text="{Binding Name}" Foreground="#2B2B2E" FontSize="13" HorizontalAlignment="Center"/>
-                      </Border>
-                    </DataTemplate>
-                  </GridView.ItemTemplate>
-                </GridView>
-              </StackPanel>
-            </Border>
-          </StackPanel>
-        </ScrollViewer>
-      </Grid>
-
-    </Grid>
-
-    <!-- 播放层（原生 libmpv，深色播放区） -->
-    <Grid Grid.Row="0" Grid.RowSpan="2" x:Name="PlayerLayer" Background="Black" RequestedTheme="Dark"
-          Visibility="Collapsed" PointerMoved="OnPlayerPointerMoved">
+                <Grid x:Name="InlinePlayerHost" Height="540" CornerRadius="12" Background="Black" Visibility="Collapsed">
+<Grid x:Name="PlayerRoot" Background="Black" RequestedTheme="Dark" CornerRadius="12"
+          PointerMoved="OnPlayerPointerMoved">
       <Grid Background="Black">
         <SwapChainPanel x:Name="Panel" DoubleTapped="OnPanelDoubleTapped"/>
         <TextBlock x:Name="PlayerHint" Text="正在起播…" Foreground="#CCFFFFFF" FontSize="15"
@@ -525,5 +532,41 @@
         </Grid>
       </Border>
     </Grid>
+                </Grid>
+                <Border Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="24,20">
+                  <StackPanel Spacing="8">
+                    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                      <TextBlock x:Name="DetailTitle" FontSize="24" FontWeight="SemiBold" Foreground="#2B2B2E" TextWrapping="Wrap"/>
+                      <Button Grid.Column="1" x:Name="FavBtn" Style="{StaticResource PillBtn}" Content="☆ 收藏" Foreground="#C2410C" BorderBrush="#F5C39A" Click="OnToggleFav"/>
+                    </Grid>
+                    <TextBlock x:Name="DetailMeta" Foreground="#6B6F76" FontSize="13.5" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="DetailContent" Foreground="#33383F" FontSize="13.5" TextWrapping="Wrap"/>
+                    <Button Style="{StaticResource PillBtn}" Content="多站搜索" Click="OnDetailSearch" HorizontalAlignment="Left"/>
+                  </StackPanel>
+                </Border>
+              </StackPanel>
+              <Border Grid.Column="1" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="20,16" VerticalAlignment="Top">
+                <StackPanel Spacing="12">
+                  <TextBlock x:Name="DetailSource" Foreground="#6B6F76" FontSize="13" TextWrapping="Wrap"/>
+                  <TextBlock Text="线路" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E"/>
+                  <StackPanel x:Name="FlagBar" Spacing="8"/>
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="选集" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E" VerticalAlignment="Center"/>
+                    <Button Grid.Column="1" x:Name="ReverseBtn" Style="{StaticResource ChipBtn}" Content="倒序" Click="OnReverseEpisodes"/>
+                  </Grid>
+                  <StackPanel x:Name="EpisodeGroupBar" Spacing="8"/>
+                  <StackPanel x:Name="EpisodeList" Spacing="8"/>
+                </StackPanel>
+              </Border>
+            </Grid>
+          </StackPanel>
+        </ScrollViewer>
+      </Grid>
+
+    </Grid>
+
+    <!-- 全屏/小窗时播放器移到这里铺满 -->
+    <Grid Grid.Row="0" Grid.RowSpan="2" x:Name="OverlayHost" Background="Black" Visibility="Collapsed"/>
   </Grid>
 </Window>

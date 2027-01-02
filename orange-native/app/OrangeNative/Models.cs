@@ -471,7 +471,7 @@ public sealed class Vod
             if (_posterImage != null && _posterImageUrl == url) return _posterImage;
             try
             {
-                _posterImage = new BitmapImage(new Uri(url)) { DecodePixelWidth = 360 };
+                _posterImage = new BitmapImage(new Uri(url)) { DecodePixelWidth = 720 };
                 _posterImageUrl = url;
             }
             catch { _posterImage = null; _posterImageUrl = url; }
@@ -580,18 +580,6 @@ public sealed class CategoryData
 }
 
 /// <summary>tmdbHome 返回：推荐分类 + 列表（列表项 Id 形如 tmdb-movie-123）。</summary>
-public sealed class TmdbHomeData
-{
-    [JsonPropertyName("categories")]
-    public List<Category> Categories { get; set; } = new();
-
-    [JsonPropertyName("categoryId")]
-    [JsonConverter(typeof(FlexibleStringConverter))]
-    public string CategoryId { get; set; } = "";
-
-    [JsonPropertyName("list")]
-    public List<Vod> List { get; set; } = new();
-}
 
 /// <summary>searchAll 返回。Total 是参与搜索的站数；增量结果走 search:progress 事件。</summary>
 public sealed class SearchResult
