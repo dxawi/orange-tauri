@@ -266,11 +266,17 @@
         <Button x:Name="NavHistory" Style="{StaticResource NavBtn}" Content="历史" Click="OnNavHistory"/>
         <Button x:Name="NavSettings" Style="{StaticResource NavBtn}" Content="设置" Click="OnNavSettings"/>
       </StackPanel>
-      <ComboBox x:Name="SiteBox" Grid.Column="3" Width="208" Height="38" CornerRadius="19" FontSize="14"
-                Background="#F3EFE7" BorderBrush="#E8E2D8" Foreground="#2B2B2E"
-                PlaceholderText="选择站点" ItemContainerStyle="{StaticResource ComboItem}" MaxDropDownHeight="520"
-                VerticalAlignment="Center" Margin="0,0,12,0"
-                SelectionChanged="OnSiteChanged"/>
+      <!-- 站点下拉自绘（ComboBox 模板悬停真机不生效，改按钮+弹出列表+代码悬停） -->
+      <Button x:Name="SiteBtn" Grid.Column="3" Width="208" Height="38" CornerRadius="19" FontSize="14"
+              Background="#F3EFE7" BorderBrush="#E8E2D8" BorderThickness="1" Foreground="#2B2B2E"
+              VerticalAlignment="Center" Margin="0,0,12,0" Padding="16,0" Click="OnSiteBtnClick">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+          <TextBlock x:Name="SiteBtnText" Text="选择站点" VerticalAlignment="Center"
+                     TextTrimming="CharacterEllipsis"/>
+          <TextBlock Grid.Column="1" Text="⌄" Foreground="#9AA1AB" VerticalAlignment="Center" Margin="6,0,0,0"/>
+        </Grid>
+      </Button>
       <Grid Grid.Column="4" Width="340" Height="38" VerticalAlignment="Center">
         <AutoSuggestBox x:Name="SearchBox" Height="38" CornerRadius="19" FontSize="14"
                  Background="#F3EFE7" BorderBrush="#E8E2D8" Foreground="#2B2B2E"
@@ -363,10 +369,15 @@
                 <TextBlock Text="配置地址" Foreground="#2B2B2E" FontSize="14" FontWeight="SemiBold"/>
                 <TextBox x:Name="ConfigBox" PlaceholderText="粘贴 TVBox 配置地址" Height="40" CornerRadius="10"
                          Background="#F3EFE7" BorderBrush="#E8E2D8"/>
-                <ComboBox x:Name="ConfigHistoryBox" PlaceholderText="历史配置" HorizontalAlignment="Stretch" Height="40"
-                          CornerRadius="10" Background="#F3EFE7" BorderBrush="#E8E2D8"
-                          ItemContainerStyle="{StaticResource ComboItem}"
-                          SelectionChanged="OnConfigHistoryChanged"/>
+                <Button x:Name="ConfigHistoryBtn" HorizontalAlignment="Stretch" Height="40"
+                        CornerRadius="10" Background="#F3EFE7" BorderBrush="#E8E2D8" BorderThickness="1"
+                        Foreground="#6B6F76" Padding="14,0" Click="OnConfigHistoryClick">
+                  <Grid>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="历史配置" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1" Text="⌄" Foreground="#9AA1AB" VerticalAlignment="Center"/>
+                  </Grid>
+                </Button>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button Style="{StaticResource OrangeBtn}" Content="加载配置" Click="OnLoadConfig"/>
                   <Button Style="{StaticResource PillBtn}" Content="检查更新" Click="OnCheckUpdate"/>
@@ -379,7 +390,7 @@
                 <TextBlock x:Name="SettingsStatus" Foreground="#C2410C" TextWrapping="Wrap"/>
               </StackPanel>
             </Border>
-            <TextBlock Text="原生版 0.5.6 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
+            <TextBlock Text="原生版 0.5.7 · 界面按原版一个橙子，播放器原生 libmpv（解析嗅探按需隐藏窗口，用完销毁）· 正式版不动"
                        Foreground="#6B6F76" FontSize="12.5"/>
           </StackPanel>
         </ScrollViewer>

@@ -15,11 +15,13 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.5.6";
+    private const string AppVersion = "0.5.7";
     private readonly SidecarClient _sidecar = new() { Version = AppVersion };
     private MpvPlayer? _player;
     private StoreData _store = new();
     private List<Site> _sites = new();
+    private int _siteIndex;
+    private List<string> _configHistory = new();
     private Site? _site;
     private string _configUrl = "";
     private List<Category> _categories = new();
@@ -108,7 +110,7 @@ public sealed partial class MainWindow : Window
             _store = await _sidecar.GetStoreAsync();
             _configUrl = _store.ConfigUrl;
             ConfigBox.Text = _configUrl;
-            ConfigHistoryBox.ItemsSource = _store.ConfigHistory;
+            _configHistory = _store.ConfigHistory.ToList();
             _player = new MpvPlayer(Panel);
             _player.PlaybackEnded += () =>
             {
@@ -153,16 +155,15 @@ public sealed partial class MainWindow : Window
             int i = Array.FindIndex(pin, p => s.Name.Contains(p));
             return i < 0 ? 99 : i;
         }).ToList();
-        SiteBox.ItemsSource = _sites.Select(s => s.Name).ToList();
-        if (cfg.ConfigHistory.Count > 0) ConfigHistoryBox.ItemsSource = cfg.ConfigHistory;
+        
+        if (cfg.ConfigHistory.Count > 0) _configHistory = cfg.ConfigHistory.ToList();
         SideStatus.Text = $"共 {_sites.Count} 个可用站" +
             (cfg.Notice.Length > 0 ? " · " + cfg.Notice : "");
         if (_sites.Count > 0)
         {
-            _suppressSiteEvent = true;
-            SiteBox.SelectedIndex = 0;
-            _suppressSiteEvent = false;
+            _siteIndex = 0;
             _site = _sites[0];
+            SiteBtnText.Text = _site.Name;
             await LoadHomeAsync(categoriesOnly: true); // 首页=TMDB推荐，分类留顶部
         }
         else await LoadTmdbAsync();
@@ -198,11 +199,77 @@ public sealed partial class MainWindow : Window
         if (!keepScroll) ContentScroll.ChangeView(null, 0, null);
     }
 
-    private async void OnSiteChanged(object sender, SelectionChangedEventArgs e)
+    // 自绘下拉行：悬停用代码事件直接改色（ComboBox 模板 PointerOver 真机不生效）
+    private static Button HoverRow(string text, bool selected, Action onClick)
     {
-        if (!_ready || _suppressSiteEvent || SiteBox.SelectedIndex < 0 || SiteBox.SelectedIndex >= _sites.Count) return;
-        _site = _sites[SiteBox.SelectedIndex];
-        await LoadHomeAsync(categoriesOnly: true);
+        var normal = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+            Windows.UI.Color.FromArgb(255, selected ? (byte)255 : (byte)255,
+                selected ? (byte)237 : (byte)253, selected ? (byte)213 : (byte)249));
+        var hover = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+            Windows.UI.Color.FromArgb(255, 255, 227, 194));
+        var ink = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+            Windows.UI.Color.FromArgb(255, 43, 43, 46));
+        var orange = new Microsoft.UI.Xaml.Media.SolidColorBrush(
+            Windows.UI.Color.FromArgb(255, 194, 65, 12));
+        var b = new Button
+        {
+            Content = text,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(14, 9, 14, 9),
+            CornerRadius = new CornerRadius(8),
+            BorderThickness = new Thickness(0),
+            Background = normal,
+            Foreground = selected ? orange : ink,
+            FontSize = 14,
+        };
+        b.PointerEntered += (_, _) => { b.Background = hover; b.Foreground = orange; };
+        b.PointerExited += (_, _) => { b.Background = normal; b.Foreground = selected ? orange : ink; };
+        b.Click += (_, _) => onClick();
+        return b;
+    }
+
+    private static Flyout ListFlyout(IEnumerable<Button> rows, double width)
+    {
+        var panel = new StackPanel { Spacing = 2, Width = width };
+        foreach (var r in rows) panel.Children.Add(r);
+        var scroll = new ScrollViewer
+        {
+            Content = panel,
+            MaxHeight = 520,
+            Padding = new Thickness(6),
+        };
+        return new Flyout { Content = scroll };
+    }
+
+    private void OnSiteBtnClick(object sender, RoutedEventArgs e)
+    {
+        if (_sites.Count == 0) return;
+        Flyout? fly = null;
+        var rows = _sites.Select((site, i) => HoverRow(site.Name, i == _siteIndex, async () =>
+        {
+            fly?.Hide();
+            if (i == _siteIndex) return;
+            _siteIndex = i;
+            _site = _sites[i];
+            SiteBtnText.Text = _site.Name;
+            await LoadHomeAsync(categoriesOnly: true);
+        })).ToList();
+        fly = ListFlyout(rows, 240);
+        fly.ShowAt(SiteBtn);
+    }
+
+    private void OnConfigHistoryClick(object sender, RoutedEventArgs e)
+    {
+        if (_configHistory.Count == 0) return;
+        Flyout? fly = null;
+        var rows = _configHistory.Select(url => HoverRow(url, url == ConfigBox.Text, () =>
+        {
+            fly?.Hide();
+            ConfigBox.Text = url;
+        })).ToList();
+        fly = ListFlyout(rows, 560);
+        fly.ShowAt(ConfigHistoryBtn);
     }
 
     private async Task LoadHomeAsync(bool categoriesOnly = false)
@@ -1169,11 +1236,6 @@ public sealed partial class MainWindow : Window
         _lastPointerMove = DateTime.UtcNow;
 
     // ---------- 设置层杂项 ----------
-    private void OnConfigHistoryChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (ConfigHistoryBox.SelectedItem is string url && url.Length > 0)
-            ConfigBox.Text = url;
-    }
     private async void OnClearHistory(object sender, RoutedEventArgs e)
     {
         _store.History.Clear();
