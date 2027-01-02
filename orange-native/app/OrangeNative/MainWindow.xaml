@@ -524,43 +524,40 @@
     </Grid>
                 </Grid>
               </StackPanel>
-              <Grid Grid.Column="1" x:Name="DetailSidePanel" Height="540" VerticalAlignment="Top" HorizontalAlignment="Left">
-                <Grid.RowDefinitions>
-                  <RowDefinition Height="148"/>
-                  <RowDefinition Height="12"/>
-                  <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
-                <!-- 线路固定小框：高度固定、框内滚动，与选集分开 -->
-                <Border Grid.Row="0" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="16,14">
-                  <Grid>
-                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+              <!-- 右侧一整张白面板（照原版参考图）：来源/线路/选集分组/集数 -->
+              <Border Grid.Column="1" x:Name="DetailSidePanel" Height="540" VerticalAlignment="Top" HorizontalAlignment="Left"
+                      Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="18,16">
+                <Grid RowSpacing="14">
+                  <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                  </Grid.RowDefinitions>
+                  <TextBlock Grid.Row="0" x:Name="DetailSource" Foreground="#6B6F76" FontSize="13" TextWrapping="Wrap"/>
+                  <!-- 线路：标签在左，按钮每行2颗等分、两行可见，超了框内上下滚 -->
+                  <Grid Grid.Row="1" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="线路" FontSize="14" Foreground="#2B2B2E" Margin="0,7,0,0"/>
+                    <ScrollViewer Grid.Column="1" x:Name="FlagScroll" Height="70" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" Padding="0,0,14,0">
+                      <StackPanel x:Name="FlagBar" Spacing="6"/>
+                    </ScrollViewer>
+                  </Grid>
+                  <!-- 选集分组：标签在左，胶囊每行4颗等分、两行可见，超了框内上下滚 -->
+                  <Grid Grid.Row="2" x:Name="EpisodeGroupRow" ColumnSpacing="10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="36"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                     <StackPanel Spacing="6">
-                      <TextBlock x:Name="DetailSource" Foreground="#6B6F76" FontSize="13" TextWrapping="Wrap"/>
-                      <TextBlock Text="线路" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E"/>
+                      <TextBlock Text="选集" FontSize="14" Foreground="#2B2B2E" Margin="0,7,0,0"/>
+                      <Button x:Name="ReverseBtn" Style="{StaticResource ChipBtn}" Height="26" FontSize="11" Padding="0" Content="倒序" Click="OnReverseEpisodes"/>
                     </StackPanel>
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" Padding="0,8,14,0">
-                      <StackPanel x:Name="FlagBar" Spacing="8"/>
+                    <ScrollViewer Grid.Column="1" x:Name="EpisodeGroupScroll" Height="70" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" Padding="0,0,14,0">
+                      <StackPanel x:Name="EpisodeGroupBar" Spacing="6"/>
                     </ScrollViewer>
                   </Grid>
-                </Border>
-                <!-- 选集框：独立滚动 -->
-                <Border Grid.Row="2" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="16,14">
-                  <Grid>
-                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                    <StackPanel Spacing="10">
-                      <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <TextBlock Text="选集" FontSize="14" FontWeight="SemiBold" Foreground="#2B2B2E" VerticalAlignment="Center"/>
-                        <Button Grid.Column="1" x:Name="ReverseBtn" Style="{StaticResource ChipBtn}" Height="28" FontSize="12" Padding="12,0" Content="倒序" Click="OnReverseEpisodes"/>
-                      </Grid>
-                      <ScrollViewer x:Name="EpisodeGroupScroll" Height="62" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"><StackPanel x:Name="EpisodeGroupBar" Spacing="6"/></ScrollViewer>
-                    </StackPanel>
-                    <ScrollViewer Grid.Row="1" x:Name="EpisodeListScroll" Height="194" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled" Padding="0,10,14,0">
-                      <StackPanel x:Name="EpisodeList" Spacing="6"/>
-                    </ScrollViewer>
-                  </Grid>
-                </Border>
-              </Grid>
+                  <!-- 集数：一行四集、五行等分铺满剩余高度，完整可见 -->
+                  <Grid Grid.Row="3" x:Name="EpisodeList" Margin="0,2,0,0"/>
+                </Grid>
+              </Border>
             </Grid>
         <Border x:Name="DetailIntroCard" Background="#FFFDF9" BorderBrush="#F0EBE2" BorderThickness="1" CornerRadius="12" Padding="24,20">
               <StackPanel Spacing="8">

@@ -46,7 +46,6 @@ public sealed partial class MainWindow : Window
     private Windows.Graphics.PointInt32 _preMiniPos;
     private Windows.Graphics.SizeInt32 _preMiniSize;
     private bool _preMiniMaximized, _hasPreMini, _returnToMini;
-    private double _sidePanelW;
     private bool _titleBarDetached;
     private string _savedMode = "";
     private bool _selectMode;
@@ -125,13 +124,7 @@ public sealed partial class MainWindow : Window
         DetailMainGrid.SizeChanged += (_, _) => SyncDetailHeights();
         DetailLayer.SizeChanged += (_, _) => SyncDetailHeights();
         DetailIntroCard.SizeChanged += (_, _) => SyncDetailHeights();
-        DetailSidePanel.SizeChanged += (_, _) =>
-        {
-            if (_detailVod == null ||
-                Math.Abs(DetailSidePanel.ActualWidth - _sidePanelW) < 24) return;
-            _sidePanelW = DetailSidePanel.ActualWidth;
-            BuildFlagBar(); RenderEpisodes();
-        };
+        // 右侧等分网格随面板宽度自适应，不需按宽重建（重建会重置滚动）
         ContentScroll.SizeChanged += (_, _) => SyncBannerWidth();
         // 横幅对齐靠实测海报排：网格每次布局完成（缩放/滚动条/列数变化）后重测
         PosterGrid.LayoutUpdated += (_, _) => SyncBannerWidth();
@@ -977,37 +970,36 @@ public sealed partial class MainWindow : Window
         return c;
     }
 
-    // 右侧框内可用宽度：扣边框内边距与滚动条预留，按钮永不被右边缘/滚动条截断
-    private double SideContentWidth() =>
-        Math.Max(280, (DetailSidePanel.ActualWidth > 0
-            ? DetailSidePanel.ActualWidth : 380) - 32 - 14);
-
+    // 线路照原版参考图：每行2颗等分网格、两行可见，超了框内上下滚。
+    // 不再量宽换行（估宽溢出会把按钮截在右边缘外）。
     private void BuildFlagBar()
     {
         FlagBar.Children.Clear();
         _flagButtons.Clear();
         if (_detailVod == null) return;
-        double avail = SideContentWidth();
-        StackPanel? row = null; double rowWidth = 0;
-        for (int i = 0; i < _detailVod.PlaySources.Count; i++)
+        for (int i = 0; i < _detailVod.PlaySources.Count; i += 2)
         {
-            int idx = i;
-            string flag = _detailVod.PlaySources[i].Flag ?? "";
-            var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"],
-                Height = 28, FontSize = 12, Padding = new Thickness(12, 0, 12, 0),
-                CornerRadius = new CornerRadius(14), MaxWidth = avail };
-            ChipHover(b, () => idx == _flagIndex);
-            b.Click += (_, _) => SelectFlag(idx);
-            b.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 28));
-            double w = Math.Min(avail, b.DesiredSize.Width);
-            if (row == null || (rowWidth > 0 && rowWidth + w > avail))
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (int j = i; j < Math.Min(i + 2, _detailVod.PlaySources.Count); j++)
             {
-                row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                FlagBar.Children.Add(row); rowWidth = 0;
+                int idx = j;
+                string flag = _detailVod.PlaySources[j].Flag ?? "";
+                var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"],
+                    Height = 32, FontSize = 12.5, Padding = new Thickness(6, 0, 6, 0),
+                    HorizontalAlignment = HorizontalAlignment.Stretch };
+                ToolTipService.SetToolTip(b, flag);
+                ChipHover(b, () => idx == _flagIndex);
+                b.Click += (_, _) => SelectFlag(idx);
+                Grid.SetColumn(b, j - i);
+                row.Children.Add(b);
+                _flagButtons.Add(b);
             }
-            row.Children.Add(b); rowWidth += w + 8;
-            _flagButtons.Add(b);
+            FlagBar.Children.Add(row);
         }
+        int flagRows = (_detailVod.PlaySources.Count + 1) / 2;
+        FlagScroll.Height = Math.Min(flagRows, 2) * 38 - 6;
         ApplyFlagSelection();
     }
 
@@ -1057,80 +1049,84 @@ public sealed partial class MainWindow : Window
         const int size = 20;
         int groups = (order.Count + size - 1) / size;
         _epGroup = Math.Clamp(_epGroup, 0, Math.Max(0, groups - 1));
+        // 分组照原版参考图：每行4颗等分胶囊、两行可见，超了框内上下滚，
+        // 207集共11组全部可滚到点选，不横向溢出截断
         EpisodeGroupBar.Children.Clear();
+        EpisodeGroupRow.Visibility = groups > 1 ? Visibility.Visible : Visibility.Collapsed;
         if (groups > 1)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            EpisodeGroupBar.Children.Add(row);
-            double rowWidth = 0;
-            for (int g = 0; g < groups; g++)
+            for (int g0 = 0; g0 < groups; g0 += 4)
             {
-                int gg = g;
-                int from = g * size + 1, to = Math.Min(order.Count, (g + 1) * size);
-                bool on = g == _epGroup;
-                var b = new Button
+                var row = new Grid { ColumnSpacing = 8 };
+                for (int c = 0; c < 4; c++)
+                    row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                for (int g = g0; g < Math.Min(g0 + 4, groups); g++)
                 {
-                    Content = $"{from}-{to}",
-                    Style = (Style)RootGrid.Resources["ChipBtn"],
-                    Height = 28, FontSize = 12, Padding = new Thickness(12, 0, 12, 0),
-                    CornerRadius = new CornerRadius(14),
-                    Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
-                    BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216),
-                    Foreground = on ? Brush(255, 255, 255) : Brush(43, 43, 46),
-                    FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
-                                    : Microsoft.UI.Text.FontWeights.Normal,
-                };
-                ChipHover(b, () => gg == _epGroup);
-                b.Click += (_, _) => { _epGroup = gg; RenderEpisodes(); };
-                b.Measure(new Windows.Foundation.Size(double.PositiveInfinity, 28));
-                double gw = b.DesiredSize.Width;
-                if (rowWidth > 0 && rowWidth + gw > SideContentWidth())
-                {
-                    row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                    EpisodeGroupBar.Children.Add(row); rowWidth = 0;
+                    int gg = g;
+                    int from = g * size + 1, to = Math.Min(order.Count, (g + 1) * size);
+                    bool on = g == _epGroup;
+                    var b = new Button
+                    {
+                        Content = $"{from}-{to}",
+                        Style = (Style)RootGrid.Resources["ChipBtn"],
+                        Height = 32, FontSize = 12.5, Padding = new Thickness(2, 0, 2, 0),
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
+                        BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216),
+                        Foreground = on ? Brush(255, 255, 255) : Brush(43, 43, 46),
+                        FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
+                                        : Microsoft.UI.Text.FontWeights.Normal,
+                    };
+                    ChipHover(b, () => gg == _epGroup);
+                    b.Click += (_, _) => { _epGroup = gg; RenderEpisodes(); };
+                    Grid.SetColumn(b, g - g0);
+                    row.Children.Add(b);
                 }
-                row.Children.Add(b); rowWidth += gw + 8;
+                EpisodeGroupBar.Children.Add(row);
             }
-        }
-        EpisodeList.Children.Clear();
-        double epBtnW = Math.Max(52, (SideContentWidth() - 3 * 6) / 4);
-        var page = order.Skip(_epGroup * size).Take(size).ToList();
-        for (int i = 0; i < page.Count; i += 4)
-        {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
-            foreach (int epIdx in page.Skip(i).Take(4))
-            {
-                int idx = epIdx;
-                bool on = idx == _epIndex;
-                var b = new Button
-                {
-                    Content = all[idx].Name,
-                    Width = epBtnW, Height = 34, Padding = new Thickness(2, 0, 2, 0),
-                    CornerRadius = new CornerRadius(8),
-                    FontSize = 11.5,
-                    Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
-                    BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216),
-                    BorderThickness = new Thickness(1),
-                    Foreground = on ? Brush(255, 255, 255) : Brush(43, 43, 46),
-                    FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
-                                    : Microsoft.UI.Text.FontWeights.Normal,
-                };
-                b.PointerEntered += (_, _) =>
-                { if (idx != _epIndex) { b.BorderBrush = Brush(249, 115, 22); b.Foreground = Brush(194, 65, 12); b.Background = Brush(255, 243, 232); } };
-                b.PointerExited += (_, _) =>
-                { if (idx != _epIndex) { b.BorderBrush = Brush(232, 226, 216); b.Foreground = Brush(43, 43, 46); b.Background = Brush(255, 253, 249); } };
-                b.Click += (_, _) => { _autoRetry = 0; _ = PlayEpisodeAsync(idx); };
-                row.Children.Add(b);
-            }
-            EpisodeList.Children.Add(row);
-        }
-        // 选集自动定位当前集：滚动到当前集所在行可见（橙色高亮）
-        int posInPage = page.IndexOf(_epIndex);
-        if (posInPage >= 0)
-        {
-            double target = Math.Max(0, (posInPage / 4) * 40 - 40);
+            // 当前组滚到可见（两行窗口内）
+            double gTarget = Math.Max(0, (_epGroup / 4) * 38 - 38);
             DispatcherQueue.TryEnqueue(() =>
-                EpisodeListScroll.ChangeView(null, target, null, true));
+                EpisodeGroupScroll.ChangeView(null, gTarget, null, true));
+        }
+        // 集数照原版参考图：一行四集、五行等分铺满面板剩余高度，完整可见
+        EpisodeList.Children.Clear();
+        EpisodeList.RowDefinitions.Clear();
+        EpisodeList.ColumnDefinitions.Clear();
+        EpisodeList.RowSpacing = 8;
+        EpisodeList.ColumnSpacing = 8;
+        for (int r = 0; r < 5; r++)
+            EpisodeList.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        for (int c = 0; c < 4; c++)
+            EpisodeList.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var page = order.Skip(_epGroup * size).Take(size).ToList();
+        for (int i = 0; i < page.Count; i++)
+        {
+            int idx = page[i];
+            bool on = idx == _epIndex;
+            var b = new Button
+            {
+                Content = all[idx].Name,
+                Padding = new Thickness(2, 0, 2, 0),
+                CornerRadius = new CornerRadius(8),
+                FontSize = 13,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
+                BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216),
+                BorderThickness = new Thickness(1),
+                Foreground = on ? Brush(255, 255, 255) : Brush(43, 43, 46),
+                FontWeight = on ? Microsoft.UI.Text.FontWeights.Bold
+                                : Microsoft.UI.Text.FontWeights.Normal,
+            };
+            b.PointerEntered += (_, _) =>
+            { if (idx != _epIndex) { b.BorderBrush = Brush(249, 115, 22); b.Foreground = Brush(194, 65, 12); b.Background = Brush(255, 243, 232); } };
+            b.PointerExited += (_, _) =>
+            { if (idx != _epIndex) { b.BorderBrush = Brush(232, 226, 216); b.Foreground = Brush(43, 43, 46); b.Background = Brush(255, 253, 249); } };
+            b.Click += (_, _) => { _autoRetry = 0; _ = PlayEpisodeAsync(idx); };
+            Grid.SetRow(b, i / 4);
+            Grid.SetColumn(b, i % 4);
+            EpisodeList.Children.Add(b);
         }
     }
 
