@@ -16,7 +16,7 @@ namespace OrangeNative;
 
 public sealed partial class MainWindow : Window
 {
-    private const string AppVersion = "0.7.1";
+    private const string AppVersion = "0.7.2";
 
     // WinUI COM 异常 Message 常为空，界面只剩「加载失败：」没法查，
     // 空时带上异常类型名
@@ -59,7 +59,7 @@ public sealed partial class MainWindow : Window
     private int _autoRetry;
     private bool _loadingSettings;
     private long _navToken, _detailToken;
-    private bool _loadingEpisode, _resumeSeekSent;
+    private bool _loadingEpisode, _resumeSeekSent, _loadingPage;
     private DateTime _loadStartedAt = DateTime.MinValue;
     private long _watchdogToken = -1;
     private double _preMuteVolume = 100;
@@ -121,6 +121,17 @@ public sealed partial class MainWindow : Window
         // 右侧线路+选集框与播放器等高、上下对齐（Gong 定版）
         DetailMainGrid.SizeChanged += (_, _) => SyncDetailHeights();
         DetailLayer.SizeChanged += (_, _) => SyncDetailHeights();
+        DetailIntroCard.SizeChanged += (_, _) => SyncDetailHeights();
+        // 列表下滑接近底部自动加载下一页，不用点「加载更多」
+        ContentScroll.ViewChanged += (_, _) =>
+        {
+            if (_category == null || _loadingPage) return;
+            bool more = _pageCount > 0 ? _page < _pageCount : true;
+            if (!more) return;
+            if (ContentScroll.VerticalOffset >=
+                ContentScroll.ScrollableHeight - 700)
+                _ = LoadCategoryAsync(_category, _page + 1);
+        };
         EpisodePanelScroll.PointerWheelChanged += (_, e) =>
         {
             int d = e.GetCurrentPoint(EpisodePanelScroll).Properties.MouseWheelDelta;
@@ -185,6 +196,9 @@ public sealed partial class MainWindow : Window
         }
         catch { /* 搬不动就留在原地，详情照常加载 */ }
         PlayerRoot.CornerRadius = new CornerRadius(overlay ? 0 : 12);
+        // 覆盖层（全屏/小窗）顶栏右侧留出窗口按钮位，分辨率等文字不被遮
+        PlayerTopBar.Padding = overlay
+            ? new Thickness(20, 12, 160, 12) : new Thickness(20, 12, 20, 12);
         OverlayHost.Visibility = overlay ? Visibility.Visible : Visibility.Collapsed;
         InlinePlayerHost.Visibility = overlay ? Visibility.Collapsed : Visibility.Visible;
         DetailPosterHost.Visibility = Visibility.Collapsed;
@@ -194,13 +208,16 @@ public sealed partial class MainWindow : Window
     {
         double leftW = DetailMainGrid.ActualWidth - 360 - 16;
         if (leftW < 320) return;
+        double introH = DetailIntroCard.ActualHeight;
         double h = leftW * 9.0 / 16.0;
-        double cap = Math.Max(420, DetailLayer.ActualHeight - 150);
-        h = Math.Clamp(h, 420, cap);
+        double cap = Math.Max(380, DetailLayer.ActualHeight - 140 - introH);
+        h = Math.Clamp(h, 380, cap);
         if (Math.Abs(InlinePlayerHost.Height - h) > 1)
             InlinePlayerHost.Height = h;
-        if (Math.Abs(DetailSidePanel.Height - h) > 1)
-            DetailSidePanel.Height = h;
+        // 右侧线路+选集总高与左侧播放器+简介总高一致，底部边缘对齐
+        double sideH = h + 16 + introH;
+        if (Math.Abs(DetailSidePanel.Height - sideH) > 1)
+            DetailSidePanel.Height = sideH;
     }
 
     private async Task BootAsync()
@@ -290,7 +307,11 @@ public sealed partial class MainWindow : Window
         SectionTitle.Text = title;
         PosterGrid.ItemsSource = list;
         EmptyText.Text = list.Count == 0 ? "这里还没有内容" : "";
-        _bannerVod = showBanner ? list.FirstOrDefault(v => !string.IsNullOrEmpty(v.DisplayPicSlide)) : null;
+        // 横幅优先真横图（PicSlide），没有才用竖海报右侧原比例显示，不硬拉伸
+        _bannerVod = showBanner
+            ? list.FirstOrDefault(v => !string.IsNullOrEmpty(v.PicSlide))
+              ?? list.FirstOrDefault(v => !string.IsNullOrEmpty(v.DisplayPicSlide))
+            : null;
         if (_bannerVod != null)
         {
             Banner.Visibility = Visibility.Visible;
@@ -299,7 +320,7 @@ public sealed partial class MainWindow : Window
             var bannerVod = _bannerVod;
             BannerImage.Source = null;
             _ = PosterLoader.LoadAsync(new[] { bannerVod.DisplayPicSlide,
-                Vod.NormalizePic(bannerVod.PicSlide), Vod.NormalizePic(bannerVod.Pic) }, 1280)
+                Vod.NormalizePic(bannerVod.PicSlide), Vod.NormalizePic(bannerVod.Pic) }, 720)
                 .ContinueWith(t =>
                 {
                     if (_bannerVod == bannerVod && t.Result != null)
@@ -466,6 +487,7 @@ public sealed partial class MainWindow : Window
                                   : Microsoft.UI.Text.FontWeights.Normal;
         }
         LoadMoreBtn.IsEnabled = false;
+        _loadingPage = true;
         try
         {
             var r = await _sidecar.CategoryAsync(site.Key, c.Id, page);
@@ -477,14 +499,14 @@ public sealed partial class MainWindow : Window
                     showBanner: false, keepScroll: true);
             else
                 ShowPosters(r.List, site.Name + " · " + c.Name, showBanner: false);
-            bool more = _pageCount > 0 ? _page < _pageCount : r.List.Count > 0;
-            LoadMoreBtn.Visibility = more ? Visibility.Visible : Visibility.Collapsed;
+            // 自动下滑加载，按钮不再显示（不用用户点）
+            LoadMoreBtn.Visibility = Visibility.Collapsed;
         }
         catch (Exception ex)
         {
             if (token == _navToken) EmptyText.Text = "分类加载失败：" + ErrText(ex);
         }
-        finally { LoadMoreBtn.IsEnabled = true; }
+        finally { LoadMoreBtn.IsEnabled = true; _loadingPage = false; }
     }
 
     private async void OnLoadMore(object sender, RoutedEventArgs e)
@@ -791,11 +813,13 @@ public sealed partial class MainWindow : Window
             {
                 int idx = i;
                 string flag = d.PlaySources[i].Flag ?? "";
-                var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"] };
+                var b = new Button { Content = flag, Style = (Style)RootGrid.Resources["ChipBtn"],
+                    Height = 28, FontSize = 12, Padding = new Thickness(12, 0, 12, 0),
+                    CornerRadius = new CornerRadius(14) };
                 ChipHover(b, () => idx == _flagIndex);
                 b.Click += (_, _) => SelectFlag(idx);
-                double w = 36 + flag.Sum(ch => ch > 127 ? 13.5 : 7.5);
-                if (row == null || rowWidth + w > 336)
+                double w = 28 + flag.Sum(ch => ch > 127 ? 12 : 6.5);
+                if (row == null || rowWidth + w > 314)
                 {
                     row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                     FlagBar.Children.Add(row); rowWidth = 0;
@@ -916,6 +940,8 @@ public sealed partial class MainWindow : Window
                 {
                     Content = $"{from}-{to}",
                     Style = (Style)RootGrid.Resources["ChipBtn"],
+                    Height = 28, FontSize = 12, Padding = new Thickness(12, 0, 12, 0),
+                    CornerRadius = new CornerRadius(14),
                     Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
                     BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216),
                     Foreground = on ? Brush(255, 255, 255) : Brush(43, 43, 46),
@@ -924,29 +950,29 @@ public sealed partial class MainWindow : Window
                 };
                 ChipHover(b, () => gg == _epGroup);
                 b.Click += (_, _) => { _epGroup = gg; RenderEpisodes(); };
-                if (rowWidth + 96 > 340)
+                if (rowWidth + 76 > 314)
                 {
                     row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
                     EpisodeGroupBar.Children.Add(row); rowWidth = 0;
                 }
-                row.Children.Add(b); rowWidth += 96;
+                row.Children.Add(b); rowWidth += 76;
             }
         }
         EpisodeList.Children.Clear();
         var page = order.Skip(_epGroup * size).Take(size).ToList();
-        for (int i = 0; i < page.Count; i += 3)
+        for (int i = 0; i < page.Count; i += 5)
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            foreach (int epIdx in page.Skip(i).Take(3))
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            foreach (int epIdx in page.Skip(i).Take(5))
             {
                 int idx = epIdx;
-                bool on = _playing && idx == _epIndex;
+                bool on = idx == _epIndex;
                 var b = new Button
                 {
                     Content = all[idx].Name,
-                    Width = 106, Height = 42,
+                    Width = 57, Height = 34, Padding = new Thickness(2, 0, 2, 0),
                     CornerRadius = new CornerRadius(8),
-                    FontSize = 13.5,
+                    FontSize = 11.5,
                     Background = on ? Brush(249, 115, 22) : Brush(255, 253, 249),
                     BorderBrush = on ? Brush(249, 115, 22) : Brush(232, 226, 216),
                     BorderThickness = new Thickness(1),
@@ -955,13 +981,21 @@ public sealed partial class MainWindow : Window
                                     : Microsoft.UI.Text.FontWeights.Normal,
                 };
                 b.PointerEntered += (_, _) =>
-                { if (!(_playing && idx == _epIndex)) { b.BorderBrush = Brush(249, 115, 22); b.Foreground = Brush(194, 65, 12); b.Background = Brush(255, 243, 232); } };
+                { if (idx != _epIndex) { b.BorderBrush = Brush(249, 115, 22); b.Foreground = Brush(194, 65, 12); b.Background = Brush(255, 243, 232); } };
                 b.PointerExited += (_, _) =>
-                { if (!(_playing && idx == _epIndex)) { b.BorderBrush = Brush(232, 226, 216); b.Foreground = Brush(43, 43, 46); b.Background = Brush(255, 253, 249); } };
+                { if (idx != _epIndex) { b.BorderBrush = Brush(232, 226, 216); b.Foreground = Brush(43, 43, 46); b.Background = Brush(255, 253, 249); } };
                 b.Click += (_, _) => { _autoRetry = 0; _ = PlayEpisodeAsync(idx); };
                 row.Children.Add(b);
             }
             EpisodeList.Children.Add(row);
+        }
+        // 选集自动定位当前集：滚动到当前集所在行可见（橙色高亮）
+        int posInPage = page.IndexOf(_epIndex);
+        if (posInPage >= 0)
+        {
+            double target = Math.Max(0, (posInPage / 5) * 40 - 40);
+            DispatcherQueue.TryEnqueue(() =>
+                EpisodeListScroll.ChangeView(null, target, null, true));
         }
     }
 
@@ -1014,6 +1048,8 @@ public sealed partial class MainWindow : Window
         var src = _detailVod.PlaySources.ElementAtOrDefault(_flagIndex);
         if (src == null || epIndex < 0 || epIndex >= src.Episodes.Count) return;
         _epIndex = epIndex;
+        int orderPos = _epReverse ? src.Episodes.Count - 1 - epIndex : epIndex;
+        _epGroup = Math.Max(0, orderPos) / 20;
         long token = ++_playToken;
         _loadingEpisode = true;
         _resumeSeekSent = false;
@@ -1262,6 +1298,19 @@ public sealed partial class MainWindow : Window
 
     private void OnClosePlayer(object sender, RoutedEventArgs e)
     {
+        if (_mini || _fullscreen)
+        {
+            // 小窗/全屏点返回：回详情页内嵌，保持当时播放状态
+            // （在播继续播、暂停保持暂停），绝不停播
+            bool wasPaused = _player?.Paused ?? false;
+            _returnToMini = false;
+            if (_fullscreen) ToggleFullscreen();
+            if (_mini) SetMini(false);
+            if (_playing && _player != null)
+                DispatcherQueue.TryEnqueue(() => _player.Pause(wasPaused));
+            RenderEpisodes();
+            return;
+        }
         ++_playToken;
         _loadingEpisode = false;
         SaveProgressNow();
@@ -1340,7 +1389,8 @@ public sealed partial class MainWindow : Window
         }
         catch { }
         SetCaptionDark(_fullscreen || _mini);
-        RootGrid.Margin = _fullscreen
+        // 全屏/小窗顶部白线一并盖掉
+        RootGrid.Margin = (_fullscreen || _mini)
             ? new Thickness(0, -2, 0, -2) : new Thickness(0);
         if (!_fullscreen) TopRow.Height = new GridLength(_mini ? 0 : 64);
     }
@@ -1361,6 +1411,7 @@ public sealed partial class MainWindow : Window
     private void SetMini(bool on, bool keepSaved = false)
     {
         if (on == _mini) return;
+        bool wasPaused = _player?.Paused ?? false;
         if (on && !keepSaved)
         {
             _preMiniPos = AppWindow.Position;
@@ -1384,7 +1435,7 @@ public sealed partial class MainWindow : Window
         MainArea.Visibility = _mini ? Visibility.Collapsed : Visibility.Visible;
         TopRow.Height = new GridLength(_mini ? 0 : 64);
         MovePlayer(_mini);
-        SetCaptionDark(_mini);
+        ApplyFullscreenChrome();
         VolumeSlider.Visibility = miniVis;
         try
         {
@@ -1411,6 +1462,8 @@ public sealed partial class MainWindow : Window
                     Math.Max(900, _settings.WinW), Math.Max(560, _settings.WinH)));
         }
         catch { }
+        if (_playing && _player != null)
+            DispatcherQueue.TryEnqueue(() => _player.Pause(wasPaused));
     }
 
 
